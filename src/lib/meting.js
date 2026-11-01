@@ -19,7 +19,7 @@ const meting = (type, id, extra = '') =>
 
 let playlistCache = null
 let playlistAt = 0
-const PLAYLIST_TTL = 10 * 60 * 1000 // 10 分钟过期：往网易云歌单里加歌后，重新打开就能看到
+const PLAYLIST_TTL = 2 * 60 * 1000 // 2 分钟过期：往网易云歌单里加歌后，重新打开就能看到
 
 async function fetchOne(id) {
   // 加时间戳 + no-store：歌单改了以后不拿浏览器里缓存的旧 JSON

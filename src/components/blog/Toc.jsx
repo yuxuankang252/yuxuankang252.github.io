@@ -31,9 +31,12 @@ export default function Toc({ items, compact = false }) {
 
   return (
     <nav aria-label="文章目录" className={compact ? '' : 'sticky top-24'}>
-      <p className="text-[10.5px] font-semibold uppercase tracking-[0.18em] text-zinc-400 dark:text-zinc-500">
-        本文目录
-      </p>
+      {/* compact 时外面已经有 details 的 summary 标题，别再重复一遍 */}
+      {!compact && (
+        <p className="text-[10.5px] font-semibold uppercase tracking-[0.18em] text-zinc-400 dark:text-zinc-500">
+          本文目录
+        </p>
+      )}
       <ul className={`mt-3 space-y-1.5 ${compact ? 'border-l border-black/10 pl-4 dark:border-white/10' : ''}`}>
         {items.map((item) => (
           <li key={item.slug} className={item.level === 3 ? 'pl-3' : ''}>

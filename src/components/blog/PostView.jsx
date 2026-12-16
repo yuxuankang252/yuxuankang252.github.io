@@ -113,7 +113,7 @@ export default function PostView({ post }) {
           全部文章
         </a>
 
-        <header className="mt-7 max-w-3xl">
+        <header className="stagger mt-7 max-w-3xl">
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] uppercase tracking-[0.14em] text-zinc-400 dark:text-zinc-500">
             <time dateTime={post.meta.date}>{formatDate(post.meta.date)}</time>
             <span aria-hidden="true">·</span>
@@ -158,7 +158,7 @@ export default function PostView({ post }) {
         <div className="mt-10 grid gap-14 lg:grid-cols-[minmax(0,1fr)_13rem]">
           <article
             ref={articleRef}
-            className="prose-coco min-w-0"
+            className="prose-coco prose-anim min-w-0"
             dangerouslySetInnerHTML={{ __html: post.html }}
           />
 
@@ -172,7 +172,7 @@ export default function PostView({ post }) {
             {prev ? (
               <a
                 href={`#/post/${prev.slug}`}
-                className="group rounded-2xl border border-black/8 bg-white/60 p-5 transition hover:border-black/20 hover:shadow-soft dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/25"
+                className="group rounded-2xl border border-black/8 bg-white/60 p-5 transition duration-300 hover:-translate-y-1 hover:border-black/20 hover:shadow-soft dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/25"
               >
                 <p className="flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.16em] text-zinc-400 dark:text-zinc-500">
                   <IconArrowLeft className="h-3 w-3" />
@@ -189,7 +189,7 @@ export default function PostView({ post }) {
             {next && (
               <a
                 href={`#/post/${next.slug}`}
-                className="group rounded-2xl border border-black/8 bg-white/60 p-5 text-right transition hover:border-black/20 hover:shadow-soft dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/25"
+                className="group rounded-2xl border border-black/8 bg-white/60 p-5 text-right transition duration-300 hover:-translate-y-1 hover:border-black/20 hover:shadow-soft dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/25"
               >
                 <p className="flex items-center justify-end gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.16em] text-zinc-400 dark:text-zinc-500">
                   更早的一篇

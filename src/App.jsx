@@ -3,6 +3,7 @@ import Nav from './components/Nav.jsx'
 import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
 import Blog from './pages/Blog.jsx'
+import Guestbook from './pages/Guestbook.jsx'
 import { findPost } from './lib/posts.js'
 
 /* 单页 hash 路由。首页和博客在同一个 HTML 里切换，
@@ -17,6 +18,7 @@ import { findPost } from './lib/posts.js'
      #/                    博客列表
      #/tag/机器学习         按标签筛选
      #/post/<slug>         单篇正文
+     #/guestbook           留言板
 */
 export function parseHash() {
   const hash = window.location.hash || ''
@@ -29,6 +31,9 @@ export function parseHash() {
   if (kind === 'tag' && value) {
     return { view: 'list', slug: '', tag: decodeURIComponent(value), hash }
   }
+  if (kind === 'guestbook') {
+    return { view: 'guestbook', slug: '', tag: '', hash }
+  }
   return { view: 'list', slug: '', tag: '', hash }
 }
 
@@ -36,6 +41,8 @@ const HOME_TITLE = 'Coco · 个人主页'
 const HOME_DESC = 'Coco 的个人主页 —— 数据科学与大数据技术，关注机器学习、数据分析与前端开发。'
 const BLOG_TITLE = '博客 · Coco'
 const BLOG_DESC = 'Coco 的博客 —— 数据科学、机器学习实验记录与前端笔记。'
+const GUESTBOOK_TITLE = '留言板 · Coco'
+const GUESTBOOK_DESC = '给 Coco 留言 —— 不用登录，填个昵称就能说两句。'
 
 function setMeta(name, content) {
   let meta = document.querySelector(`meta[name="${name}"]`)
@@ -65,6 +72,9 @@ export default function App() {
     if (route.view === 'post') {
       document.title = post ? `${post.meta.title} · Coco` : '文章找不到 · Coco'
       setMeta('description', post?.meta.summary || BLOG_DESC)
+    } else if (route.view === 'guestbook') {
+      document.title = GUESTBOOK_TITLE
+      setMeta('description', GUESTBOOK_DESC)
     } else if (route.view === 'list') {
       document.title = BLOG_TITLE
       setMeta('description', BLOG_DESC)
@@ -98,8 +108,13 @@ export default function App() {
 
   return (
     <>
-      <Nav current={isBlog ? 'blog' : 'home'} />
-      {isBlog ? <Blog route={route} post={post} /> : <Home />}
+      <Nav current={route.view === 'guestbook' ? 'guestbook' : isBlog ? 'blog' : 'home'} />
+      {/* 视图转场：换 key 才会重放进场动画。
+          首页↔列表↔正文↔留言板 都算换视图；列表里换标签不算（不重放，交给列表自己错峰）。
+          导航和页脚留在外面，所以切页时它们不跟着动画，不会整屏闪。 */}
+      <div key={route.view === 'post' ? `post:${route.slug}` : route.view} className="view-anim">
+        {route.view === 'guestbook' ? <Guestbook /> : isBlog ? <Blog route={route} post={post} /> : <Home />}
+      </div>
       <Footer />
     </>
   )

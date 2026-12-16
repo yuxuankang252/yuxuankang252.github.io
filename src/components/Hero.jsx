@@ -13,7 +13,7 @@ export default function Hero() {
       </div>
 
       <div className="mx-auto grid max-w-6xl items-center gap-14 px-5 sm:px-8 lg:grid-cols-[1.12fr_.88fr] lg:gap-12">
-        <div>
+        <div className="stagger">
           <div className="inline-flex items-center gap-2 rounded-full border border-black/10 bg-white/70 px-3 py-1.5 text-xs font-medium text-zinc-600 shadow-sm backdrop-blur dark:border-white/15 dark:bg-white/5 dark:text-zinc-300">
             <span className="relative flex h-1.5 w-1.5">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -76,7 +76,7 @@ export default function Hero() {
 
         {/* 视觉卡：想换成自己的照片，替换 src/assets/hero-monster.jpg 即可，
             容器用 aspect-[9/5] + object-cover，任何比例的照片都会等比铺满、不拉伸 */}
-        <div className="relative mx-auto w-full max-w-[24rem] lg:max-w-none">
+        <div className="hero-card relative mx-auto w-full max-w-[24rem] lg:max-w-none">
           <div className="absolute -inset-5 rounded-[2.5rem] bg-gradient-to-tr from-indigo-500/25 via-violet-500/10 to-fuchsia-500/25 blur-2xl" />
 
           <div className="relative rounded-[2rem] border border-black/5 bg-white/70 p-3 shadow-soft backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.06]">

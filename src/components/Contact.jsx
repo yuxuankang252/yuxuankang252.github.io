@@ -18,15 +18,22 @@ export default function Contact() {
               有想法？一起聊聊。
             </h2>
             <p className="mx-auto mt-4 max-w-lg text-[15px] leading-[1.85] text-zinc-400">
-              无论是算法细节、前端实现，还是想吐槽我的某一篇文章 —— 都可以在 GitHub 上找到我。
+              无论是算法细节、前端实现，还是想吐槽我的某一篇文章 —— 都可以在留言板写两句，或者在 GitHub 上找到我。
             </p>
 
             <div className="mt-9 flex flex-col items-center justify-center gap-3 sm:flex-row">
               <a
+                href="#/guestbook"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3 text-[15px] font-medium text-ink transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/30 sm:w-auto"
+              >
+                写留言
+                <IconArrowRight />
+              </a>
+              <a
                 href={profile.github}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3 text-[15px] font-medium text-ink transition hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/30 sm:w-auto"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-white/20 px-6 py-3 text-[15px] font-medium text-white transition hover:bg-white/10 sm:w-auto"
               >
                 <IconGithub className="h-[18px] w-[18px]" />
                 GitHub

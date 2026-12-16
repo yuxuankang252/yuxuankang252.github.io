@@ -88,6 +88,7 @@ if (!pushed) {
 
 console.log(`
 完成。GitHub Actions 会自动构建，1~2 分钟后刷新就能看到：
-  首页  https://yuxuankang252.github.io/
-  博客  https://yuxuankang252.github.io/#/blog
+  首页  https://yuxuankang.cv/
+  博客  https://yuxuankang.cv/#/blog
+  留言  https://yuxuankang.cv/#/guestbook
 `)

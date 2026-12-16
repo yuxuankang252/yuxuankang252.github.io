@@ -33,9 +33,11 @@ export default function Skills() {
             const Icon = skillIcons[group.icon]
             return (
               <Reveal key={group.title} delay={index * 80}>
-                <div className="card-hover h-full rounded-3xl border border-black/5 bg-white/70 p-6 shadow-soft backdrop-blur dark:border-white/10 dark:bg-white/[0.04]">
+                <div className="card-hover group h-full rounded-3xl border border-black/5 bg-white/70 p-6 shadow-soft backdrop-blur dark:border-white/10 dark:bg-white/[0.04]">
                   <div className="flex items-center gap-3">
-                    <span className={`grid h-10 w-10 place-items-center rounded-xl ${accents[group.accent]}`}>
+                    <span
+                      className={`grid h-10 w-10 place-items-center rounded-xl transition-transform duration-500 ease-out group-hover:-translate-y-0.5 group-hover:scale-110 ${accents[group.accent]}`}
+                    >
                       <Icon className="h-5 w-5" />
                     </span>
                     <h3 className="text-[15px] font-semibold tracking-tight">{group.title}</h3>

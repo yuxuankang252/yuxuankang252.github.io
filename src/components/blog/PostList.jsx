@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from 'react'
 import { formatDate, posts, postsByTag, tags } from '../../lib/posts.js'
 import Reveal from '../Reveal.jsx'
 import { IconArrowRight } from '../Icons.jsx'
@@ -8,10 +7,10 @@ function TagPill({ tag, active }) {
     <a
       href={tag ? `#/tag/${encodeURIComponent(tag)}` : '#/'}
       aria-current={active ? 'page' : undefined}
-      className={`rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition ${
+      className={`rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition duration-300 ${
         active
-          ? 'border-transparent bg-ink text-white dark:bg-white dark:text-ink'
-          : 'border-black/10 bg-white/60 text-zinc-600 hover:border-black/20 hover:text-ink dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-white/25 dark:hover:text-white'
+          ? 'border-transparent bg-ink text-white shadow-sm dark:bg-white dark:text-ink'
+          : 'border-black/10 bg-white/60 text-zinc-600 hover:-translate-y-0.5 hover:border-black/20 hover:text-ink hover:shadow-sm dark:border-white/12 dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-white/25 dark:hover:text-white'
       }`}
     >
       {tag || '全部'}
@@ -21,20 +20,6 @@ function TagPill({ tag, active }) {
 
 export default function PostList({ activeTag = '' }) {
   const list = postsByTag(activeTag)
-  const [entered, setEntered] = useState(false)
-  const firstRun = useRef(true)
-
-  /* 切换标签时列表重新淡入，避免内容瞬间跳一下 */
-  useEffect(() => {
-    if (firstRun.current) {
-      firstRun.current = false
-      setEntered(true)
-      return
-    }
-    setEntered(false)
-    const timer = setTimeout(() => setEntered(true), 20)
-    return () => clearTimeout(timer)
-  }, [activeTag])
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -63,43 +48,50 @@ export default function PostList({ activeTag = '' }) {
           </p>
           <a
             href="#/"
-            className="mt-5 inline-flex items-center gap-2 rounded-full border border-black/10 px-4 py-2 text-[13.5px] font-medium text-ink transition hover:border-black/20 dark:border-white/15 dark:text-white dark:hover:border-white/30"
+            className="mt-5 inline-flex items-center gap-2 rounded-full border border-black/10 px-4 py-2 text-[13.5px] font-medium text-ink transition hover:-translate-y-0.5 hover:border-black/20 dark:border-white/15 dark:text-white dark:hover:border-white/30"
           >
             看全部文章
             <IconArrowRight className="h-3.5 w-3.5" />
           </a>
         </div>
       ) : (
-        <div
-          className={`mt-8 transition-all duration-300 ${entered ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0'}`}
-        >
+        /* key 跟着标签走：换标签时整组重挂，每一条按序错峰进场（不是一起淡一下） */
+        <div key={activeTag || 'all'} className="mt-8">
           {list.map((post, index) => (
-            <Reveal key={post.slug} delay={Math.min(index, 4) * 60}>
+            <Reveal key={post.slug} delay={Math.min(index, 6) * 55}>
               <a
                 href={`#/post/${post.slug}`}
-                className="group relative block border-t border-black/8 py-7 transition-colors hover:border-black/20 dark:border-white/10 dark:hover:border-white/25"
+                className="group relative block border-t border-black/8 py-7 transition-colors duration-300 hover:border-black/20 dark:border-white/10 dark:hover:border-white/25"
               >
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] uppercase tracking-[0.14em] text-zinc-400 dark:text-zinc-500">
-                  <span>{formatDate(post.meta.date)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{post.minutes} 分钟</span>
-                  {post.meta.tags.map((tag) => (
-                    <span key={tag} className="normal-case rounded bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] tracking-normal text-zinc-600 dark:bg-white/10 dark:text-zinc-300">
-                      {tag}
-                    </span>
-                  ))}
+                {/* 悬停时左边缘长出一条竖线，默认零高度、origin 在上 */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 top-0 h-full w-px origin-top scale-y-0 bg-indigo-500/70 transition-transform duration-500 ease-out group-hover:scale-y-100"
+                />
+
+                <div className="transition-transform duration-300 ease-out group-hover:translate-x-1.5">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px] uppercase tracking-[0.14em] text-zinc-400 dark:text-zinc-500">
+                    <span>{formatDate(post.meta.date)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{post.minutes} 分钟</span>
+                    {post.meta.tags.map((tag) => (
+                      <span key={tag} className="normal-case rounded bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] tracking-normal text-zinc-600 dark:bg-white/10 dark:text-zinc-300">
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+
+                  <h2 className="mt-2.5 flex items-start gap-2 text-[20px] font-semibold leading-snug tracking-tight transition-colors duration-300 group-hover:text-indigo-600 sm:text-[21px] dark:group-hover:text-indigo-300">
+                    {post.meta.title}
+                    <IconArrowRight className="mt-1.5 h-4 w-4 shrink-0 -translate-x-1 opacity-0 transition duration-300 group-hover:translate-x-0 group-hover:opacity-100" />
+                  </h2>
+
+                  {post.meta.summary && (
+                    <p className="mt-2 max-w-2xl text-[14px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
+                      {post.meta.summary}
+                    </p>
+                  )}
                 </div>
-
-                <h2 className="mt-2.5 flex items-start gap-2 text-[20px] font-semibold leading-snug tracking-tight transition group-hover:text-indigo-600 sm:text-[21px] dark:group-hover:text-indigo-300">
-                  {post.meta.title}
-                  <IconArrowRight className="mt-1.5 h-4 w-4 shrink-0 -translate-x-1 opacity-0 transition group-hover:translate-x-0 group-hover:opacity-100" />
-                </h2>
-
-                {post.meta.summary && (
-                  <p className="mt-2 max-w-2xl text-[14px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
-                    {post.meta.summary}
-                  </p>
-                )}
               </a>
             </Reveal>
           ))}

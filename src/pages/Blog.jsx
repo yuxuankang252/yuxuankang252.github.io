@@ -2,10 +2,13 @@ import PostList from '../components/blog/PostList.jsx'
 import PostView from '../components/blog/PostView.jsx'
 
 /* 博客视图。路由、标题、滚动都由 App.jsx 统一管，这里只管渲染。 */
+/* 不能给 <main> 加 overflow-hidden：它会成为内部元素的滚动容器，
+   正文页右侧目录的 position:sticky 会因此彻底失效（表现成 static）。
+   裁剪只交给下面那层专门放装饰的 div。 */
 export default function Blog({ route, post }) {
   return (
-    <main className="relative overflow-hidden px-5 pb-24 pt-28 sm:px-8 sm:pt-36">
-      <div className="pointer-events-none absolute inset-0 -z-10">
+    <main className="relative px-5 pb-24 pt-28 sm:px-8 sm:pt-36">
+      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
         <div className="grid-bg absolute inset-0" />
         <div className="blob -left-24 -top-16 h-72 w-72 bg-indigo-400/25 dark:bg-indigo-600/20" />
         <div className="blob right-0 top-10 h-72 w-72 bg-fuchsia-400/15 dark:bg-fuchsia-600/15" />

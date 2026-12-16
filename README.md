@@ -1,10 +1,12 @@
 # 个人网站（React + Tailwind CSS）
 
-线上地址：**https://yuxuankang252.github.io/**
+线上地址：**https://yuxuankang.cv/**（2026-12-16 起；旧的 `yuxuankang252.github.io` 已 301 跳转到新域名）
 
 静态站点，两个部分：**个人介绍**（首页）与 **博客**（Markdown 写作，构建时编译成 HTML）。
 
 技术栈：React 19 + Vite 8 + Tailwind CSS 3，`npm run build` 产出纯静态文件，可部署到 GitHub Pages。
+
+留言板（`#/guestbook`）的数据走 WorkBuddy 云服务。云服务只放行预留域名 Origin，所以线上请求先经 Cloudflare Worker `api.yuxuankang.cv` 代理（源码 `cloudflare/worker.js`，`cloudflare/wrangler.toml` 里是部署配置）；本地 dev 则直连预留域名。改线上 endpoint 或重新部署 Worker 看 `src/lib/cloud.js` 顶部注释。
 
 ## 本地开发
 

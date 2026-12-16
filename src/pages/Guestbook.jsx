@@ -1,0 +1,357 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { IconArrowRight, IconArrowUpRight } from '../components/Icons.jsx'
+import { LIMITS, describeError, fetchMessages, postMessage } from '../lib/guestbook.js'
+
+const LAST_KEY = 'coco:guestbook:last'
+const COOLDOWN_MS = 20_000
+
+const TONES = [
+  'from-indigo-500 to-violet-500',
+  'from-sky-500 to-cyan-400',
+  'from-fuchsia-500 to-pink-500',
+  'from-amber-500 to-orange-400',
+  'from-emerald-500 to-teal-400',
+  'from-rose-500 to-red-400',
+]
+
+function readLS(key) {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeLS(key, value) {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    /* 隐身模式写不了就算了，不影响发送 */
+  }
+}
+
+function toneOf(name) {
+  let hash = 0
+  for (let i = 0; i < name.length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0
+  return TONES[hash % TONES.length]
+}
+
+function timeAgo(iso) {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return ''
+  const sec = Math.max(0, (Date.now() - then) / 1000)
+  if (sec < 60) return '刚刚'
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`
+  if (sec < 86400 * 30) return `${Math.floor(sec / 86400)} 天前`
+  const d = new Date(then)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function fullTime(iso) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('zh-CN', { hour12: false })
+}
+
+function MessageCard({ message, index }) {
+  const nickname = message.nickname || '匿名'
+  return (
+    <article
+      className="gb-item rounded-2xl border border-black/8 bg-white/70 p-5 backdrop-blur transition duration-300 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-soft sm:p-6 dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/20"
+      style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
+    >
+      <div className="flex items-center gap-3">
+        <span
+          aria-hidden="true"
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br text-[13px] font-semibold text-white ${toneOf(nickname)}`}
+        >
+          {nickname.slice(0, 1).toUpperCase()}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium">{nickname}</p>
+          <p className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500" title={fullTime(message.created_at)}>
+            {timeAgo(message.created_at)}
+          </p>
+        </div>
+      </div>
+
+      <p className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[1.85] text-zinc-700 dark:text-zinc-300">
+        {message.content}
+      </p>
+
+      {message.reply && (
+        <div className="mt-4 rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]">
+          <p className="text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+            Coco 的回复
+          </p>
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
+            {message.reply}
+          </p>
+        </div>
+      )}
+    </article>
+  )
+}
+
+function Skeleton() {
+  return (
+    <div className="space-y-4" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="animate-pulse rounded-2xl border border-black/8 bg-white/60 p-6 dark:border-white/10 dark:bg-white/[0.04]">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-full bg-black/[0.07] dark:bg-white/10" />
+            <div className="space-y-2">
+              <div className="h-3 w-24 rounded bg-black/[0.07] dark:bg-white/10" />
+              <div className="h-2.5 w-16 rounded bg-black/[0.05] dark:bg-white/[0.07]" />
+            </div>
+          </div>
+          <div className="mt-5 h-3 w-11/12 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+          <div className="mt-2.5 h-3 w-3/5 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export default function Guestbook() {
+  const [rows, setRows] = useState([])
+  const [hasMore, setHasMore] = useState(false)
+  const [page, setPage] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [loadingMore, setLoadingMore] = useState(false)
+
+  const [nickname, setNickname] = useState(() => readLS('coco:guestbook:nick') || '')
+  const [content, setContent] = useState('')
+  const [honeypot, setHoneypot] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [cooldown, setCooldown] = useState(0)
+
+  const noticeTimer = useRef(0)
+  const listRef = useRef(null)
+
+  const load = useCallback(async (targetPage) => {
+    if (targetPage === 0) {
+      setLoading(true)
+      setLoadError('')
+    } else {
+      setLoadingMore(true)
+    }
+    try {
+      const { rows: next, hasMore: more } = await fetchMessages({ page: targetPage })
+      setHasMore(more)
+      setPage(targetPage)
+      setRows((prev) => {
+        if (targetPage === 0) return next
+        const seen = new Set(prev.map((r) => r.id))
+        return [...prev, ...next.filter((r) => !seen.has(r.id))]
+      })
+    } catch (error) {
+      if (targetPage === 0) setLoadError(describeError(error.cause || error))
+    } finally {
+      setLoading(false)
+      setLoadingMore(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    load(0)
+  }, [load])
+
+  useEffect(() => {
+    const tick = () => {
+      const last = Number(readLS(LAST_KEY) || 0)
+      const left = Math.ceil((last + COOLDOWN_MS - Date.now()) / 1000)
+      setCooldown(left > 0 ? left : 0)
+    }
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
+
+  const flash = (text) => {
+    setNotice(text)
+    window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 3500)
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    if (submitting) return
+    setFormError('')
+
+    const nick = nickname.trim()
+    const body = content.trim()
+
+    // 蜜罐：正常用户看不到这个框，填了就是机器人，直接假装成功
+    if (honeypot) {
+      setContent('')
+      flash('留言已发布。')
+      return
+    }
+    if (!nick) return setFormError('先填个昵称吧。')
+    if (nick.length > LIMITS.nickname) return setFormError(`昵称最多 ${LIMITS.nickname} 个字。`)
+    if (!body) return setFormError('留言内容不能为空。')
+    if (body.length > LIMITS.content) return setFormError(`留言最多 ${LIMITS.content} 个字。`)
+    if (cooldown > 0) return setFormError(`刚发过一条，${cooldown} 秒后再来～`)
+
+    setSubmitting(true)
+    try {
+      const created = await postMessage({ nickname: nick, content: body })
+      writeLS('coco:guestbook:nick', nick)
+      writeLS(LAST_KEY, String(Date.now()))
+      if (created) {
+        setRows((prev) => [created, ...prev.filter((r) => r.id !== created.id)])
+      }
+      setContent('')
+      flash('留言已发布，谢谢你的话～')
+      listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } catch (error) {
+      setFormError(describeError(error.cause || error))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const canLoadMore = hasMore && !loading && !loadError
+
+  return (
+    <main className="relative px-5 pb-24 pt-28 sm:px-8 sm:pt-36">
+      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+        <div className="grid-bg absolute inset-0" />
+        <div className="blob -left-24 -top-16 h-72 w-72 bg-indigo-400/25 dark:bg-indigo-600/20" />
+        <div className="blob right-0 top-10 h-72 w-72 bg-fuchsia-400/15 dark:bg-fuchsia-600/15" />
+      </div>
+
+      <div className="mx-auto max-w-3xl">
+        <header className="stagger">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-500">Guestbook</p>
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-[2.6rem]">留言板</h1>
+          <p className="mt-4 max-w-xl text-[15px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
+            不用登录，填个昵称就能说两句。提问、吐槽、纠错都欢迎，看到后会回复。
+          </p>
+        </header>
+
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="stagger relative mt-9 rounded-3xl border border-black/8 bg-white/70 p-5 shadow-soft backdrop-blur sm:p-7 dark:border-white/10 dark:bg-white/[0.04]"
+        >
+          <div className="flex flex-col gap-4">
+            <label className="block sm:max-w-[14rem]">
+              <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">昵称</span>
+              <input
+                type="text"
+                name="nickname"
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                maxLength={LIMITS.nickname}
+                autoComplete="nickname"
+                placeholder="怎么称呼你？"
+                className="mt-1.5 w-full rounded-xl border border-black/10 bg-white/80 px-3.5 py-2.5 text-[15px] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
+              />
+            </label>
+
+            <label className="block">
+              <span className="flex items-baseline justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                留言
+                <span className={`font-mono text-[11px] font-normal ${content.length > LIMITS.content ? 'text-rose-500' : 'text-zinc-400 dark:text-zinc-500'}`}>
+                  {content.length}/{LIMITS.content}
+                </span>
+              </span>
+              <textarea
+                name="content"
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                rows={4}
+                maxLength={LIMITS.content}
+                placeholder="想说的话写在这里……"
+                className="mt-1.5 w-full resize-y rounded-xl border border-black/10 bg-white/80 px-3.5 py-3 text-[15px] leading-[1.75] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
+              />
+            </label>
+          </div>
+
+          {/* 蜜罐：真人不该看到它 */}
+          <div className="absolute -left-[9999px] top-0 h-0 w-0 overflow-hidden" aria-hidden="true">
+            <label>
+              网站
+              <input type="text" name="website" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+            </label>
+          </div>
+
+          <div className="mt-4 flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p
+              aria-live="polite"
+              className={`min-h-[1.25rem] text-[12.5px] ${
+                formError ? 'text-rose-500' : notice ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 dark:text-zinc-500'
+              }`}
+            >
+              {formError || notice || (cooldown > 0 ? `刚发过一条，${cooldown} 秒后可以再发` : '')}
+            </p>
+
+            <button
+              type="submit"
+              disabled={submitting || cooldown > 0}
+              className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none dark:bg-white dark:text-ink"
+            >
+              {submitting ? '发布中…' : '发布留言'}
+              {!submitting && <IconArrowRight className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </form>
+
+        <section ref={listRef} className="mt-12 scroll-mt-24" aria-label="留言列表">
+          <div className="mb-5 flex items-baseline justify-between">
+            <h2 className="text-sm font-medium text-zinc-500 dark:text-zinc-400">留言</h2>
+            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">最新在前</span>
+          </div>
+
+          {loading ? (
+            <Skeleton />
+          ) : loadError ? (
+            <div className="rounded-3xl border border-rose-200 bg-rose-50/60 px-6 py-10 text-center dark:border-rose-500/20 dark:bg-rose-500/[0.06]">
+              <p className="text-[14.5px] text-rose-600 dark:text-rose-300">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => load(0)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-rose-300 px-4 py-2 text-[13px] font-medium text-rose-600 transition hover:bg-rose-500/10 dark:border-rose-400/30 dark:text-rose-300"
+              >
+                重新加载
+              </button>
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-black/10 px-6 py-14 text-center dark:border-white/15">
+              <p className="text-[15px] text-zinc-500 dark:text-zinc-400">还没有人留言，来抢第一个沙发吧。</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {rows.map((message, index) => (
+                <MessageCard key={message.id} message={message} index={index} />
+              ))}
+            </div>
+          )}
+
+          {canLoadMore && (
+            <div className="mt-8 text-center">
+              <button
+                type="button"
+                onClick={() => load(page + 1)}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/60 px-5 py-2.5 text-sm font-medium text-zinc-700 transition hover:border-black/20 hover:shadow-sm disabled:opacity-50 dark:border-white/15 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:border-white/25"
+              >
+                {loadingMore ? '加载中…' : '加载更多'}
+                {!loadingMore && <IconArrowUpRight className="h-3.5 w-3.5 rotate-90" />}
+              </button>
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  )
+}

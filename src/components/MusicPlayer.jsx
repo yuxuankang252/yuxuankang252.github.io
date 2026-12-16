@@ -485,14 +485,16 @@ export default function MusicPlayer() {
         onError={onError}
       />
 
-      {/* 收起态：贴在右侧中间的抽屉把手 */}
+      {/* 收起态：贴在右侧中间的抽屉把手。
+          手机上不能待在右侧中间：正文是通栏的，把手会压在段落和标签上。
+          窄屏挪到右下角，sm 以上才回到右侧中间。 */}
       {!open && (
         <button
           type="button"
           onClick={openPanel}
           aria-label="打开音乐播放器"
           title="音乐"
-          className="group fixed right-0 top-1/2 z-50 flex h-20 w-10 -translate-y-1/2 items-center justify-center rounded-l-2xl bg-gradient-to-b from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 transition-all duration-300 hover:w-[3.15rem] hover:shadow-xl hover:shadow-fuchsia-500/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white sm:h-24 sm:w-11 dark:focus-visible:ring-offset-ink"
+          className="group fixed right-0 bottom-6 z-50 flex h-14 w-9 items-center justify-center rounded-l-2xl bg-gradient-to-b from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 transition-all duration-300 hover:w-[3.15rem] hover:shadow-xl hover:shadow-fuchsia-500/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white sm:bottom-auto sm:top-1/2 sm:h-24 sm:w-11 sm:-translate-y-1/2 dark:focus-visible:ring-offset-ink"
         >
           {playing && (
             <span className="absolute inset-0 rounded-l-2xl bg-fuchsia-300/25 mp-handle-pulse" aria-hidden="true" />

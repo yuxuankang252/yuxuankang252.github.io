@@ -28,14 +28,17 @@ export default function Journey() {
         <Reveal delay={100}>
           <ol className="relative border-l border-black/10 pl-7 dark:border-white/10">
             {journey.map((item, index) => (
-              <li key={item.title} className={index === journey.length - 1 ? 'relative' : 'relative pb-10'}>
-                <span className="absolute -left-[35px] top-1.5 grid h-4 w-4 place-items-center rounded-full bg-white ring-1 ring-black/10 dark:bg-[#0b0b0f] dark:ring-white/20">
+              <li
+                key={item.title}
+                className={`group relative ${index === journey.length - 1 ? '' : 'pb-10'}`}
+              >
+                <span className="absolute -left-[35px] top-1.5 grid h-4 w-4 place-items-center rounded-full bg-white ring-1 ring-black/10 transition-transform duration-300 group-hover:scale-125 dark:bg-[#0b0b0f] dark:ring-white/20">
                   <span className={`h-1.5 w-1.5 rounded-full ${dotColors[item.accent]}`} />
                 </span>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
                   {item.time}
                 </p>
-                <h3 className="mt-2 text-lg font-semibold tracking-tight">{item.title}</h3>
+                <h3 className="mt-2 text-lg font-semibold tracking-tight transition-colors duration-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-300">{item.title}</h3>
                 <p className="mt-2 max-w-2xl text-[14.5px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
                   {item.desc}
                 </p>

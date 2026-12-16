@@ -104,6 +104,150 @@ html.dark .nav-solid {
   box-shadow: 0 24px 48px -24px rgba(9, 9, 11, 0.28);
 }
 
+/* ---------- 视图转场 ----------
+   首页 / 列表 / 正文切换时整块淡入上浮。
+   末帧必须是 transform: none —— 留 translateY(0) 会让这层一直成为
+   position: fixed 的包含块，正文顶部的阅读进度条就会定错位置。 */
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.view-anim {
+  animation: view-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* ---------- 错峰进场 ----------
+   容器上挂 .stagger，直接子元素依次上浮；给首屏和正文标题栏用。 */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.stagger > * {
+  animation: fade-up 0.62s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.stagger > *:nth-child(1) {
+  animation-delay: 0.04s;
+}
+.stagger > *:nth-child(2) {
+  animation-delay: 0.1s;
+}
+.stagger > *:nth-child(3) {
+  animation-delay: 0.16s;
+}
+.stagger > *:nth-child(4) {
+  animation-delay: 0.22s;
+}
+.stagger > *:nth-child(5) {
+  animation-delay: 0.28s;
+}
+.stagger > *:nth-child(6) {
+  animation-delay: 0.34s;
+}
+.stagger > *:nth-child(7) {
+  animation-delay: 0.4s;
+}
+.stagger > *:nth-child(n + 8) {
+  animation-delay: 0.46s;
+}
+
+/* 正文开头几段跟着标题一起出来，避免「标题到位、正文空白」 */
+.prose-anim > :nth-child(-n + 4) {
+  animation: fade-up 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.prose-anim > :nth-child(1) {
+  animation-delay: 0.08s;
+}
+.prose-anim > :nth-child(2) {
+  animation-delay: 0.14s;
+}
+.prose-anim > :nth-child(3) {
+  animation-delay: 0.2s;
+}
+.prose-anim > :nth-child(4) {
+  animation-delay: 0.26s;
+}
+
+/* 留言条目：逐条上浮，延迟由行内 style 的 animationDelay 给 */
+.gb-item {
+  animation: fade-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* 首屏视觉卡 */
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.hero-card {
+  animation: card-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+}
+
+/* ---------- 导航下划线 ---------- */
+.nav-link {
+  position: relative;
+}
+
+.nav-link::after {
+  content: '';
+  position: absolute;
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: 0.32rem;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.6;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-link:hover::after,
+.nav-link[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
+/* ---------- 主题切换：从按钮位置圆形扩散 ----------
+   不支持 View Transitions 的浏览器直接切色（theme.jsx 里有降级）。 */
+@keyframes vt-reveal {
+  from {
+    clip-path: circle(0 at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+  to {
+    clip-path: circle(var(--vt-r, 100vmax) at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  animation: vt-reveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
 /* ---------- 隐藏滚动条（横向滑动容器用） ---------- */
 .no-scrollbar {
   scrollbar-width: none;
@@ -582,5 +726,22 @@ html.dark .prose-coco :not(pre) > code {
   .mp-in,
   .mp-handle-pulse {
     animation: none;
+  }
+  .view-anim,
+  .hero-card,
+  .gb-item,
+  .stagger > *,
+  .prose-anim > :nth-child(-n + 4) {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .nav-link::after {
+    transition: none;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

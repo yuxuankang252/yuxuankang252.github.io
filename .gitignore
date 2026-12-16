@@ -16,5 +16,8 @@ Thumbs.db
 !.vscode/extensions.json
 .idea
 .workbuddy/
+# wrangler 本地缓存（Worker 构建临时文件，不是源码）
+.wrangler/
+
 # 内部笔记（不随代码发布）
 .workbuddy/

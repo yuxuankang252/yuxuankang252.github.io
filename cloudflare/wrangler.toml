@@ -1,0 +1,10 @@
+name = "coco-cloud-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# 当前线上状态（2026-12-16）：
+#   - 自定义域 api.yuxuankang.cv 已通过 Cloudflare API 绑定到本 Worker，前端生产环境走它；
+#   - workers.dev 仍开着（https://coco-cloud-proxy.2524908459.workers.dev），只作备用，国内网络通常不通；
+#   - 自定义域是"API/面板绑定"的，配置里没写 routes。如果重新 wrangler deploy，请在部署后
+#     到 Workers & Pages → coco-cloud-proxy → 域和路由 确认 api.yuxuankang.cv 仍绑定着，掉了就加回去。
+workers_dev = true

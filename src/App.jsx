@@ -42,7 +42,7 @@ const HOME_DESC = 'Coco 的个人主页 —— 数据科学与大数据技术，
 const BLOG_TITLE = '博客 · Coco'
 const BLOG_DESC = 'Coco 的博客 —— 数据科学、机器学习实验记录与前端笔记。'
 const GUESTBOOK_TITLE = '留言板 · Coco'
-const GUESTBOOK_DESC = '给 Coco 留言 —— 不用登录，填个昵称就能说两句。'
+const GUESTBOOK_DESC = '给 Coco 留言 —— 用 GitHub 登录后留下你的话。'
 
 function setMeta(name, content) {
   let meta = document.querySelector(`meta[name="${name}"]`)

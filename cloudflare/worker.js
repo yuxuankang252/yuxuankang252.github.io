@@ -1,23 +1,34 @@
 /**
- * Cloudflare Worker · 留言板同源代理
+ * Cloudflare Worker · 留言板同源代理 + GitHub 登录
  *
- * 背景：WorkBuddy 云服务只放行它自己的预留域名 Origin
- * （https://coco-site.app.workbuddy.host）和 localhost，站点切到
- * https://yuxuankang.cv 后浏览器预检会被 403 拒掉。
+ * 挂在 https://api.yuxuankang.cv：
+ *   1. /.cloud/database/rest/**  GET 只读代理（云服务只放行预留域名 Origin）
+ *   2. /auth/github/start       跳到 GitHub OAuth 授权页
+ *   3. /auth/github/callback    用 code 换 token、取 GitHub 用户、签发登录会话
+ *   4. POST /guestbook/post     校验会话 → 用服务端密钥签名 → 写入留言表
  *
- * 这个 Worker 挂在 https://api.yuxuankang.cv：
- *   - 对外按站点域名放行 CORS（含本地开发端口）
- *   - 转发上游时把 Origin 换成预留域名
- *   - 只代理 /.cloud/database/rest/**，且只认本应用的 publishableKey，不是开放代理
+ * 安全边界：
+ *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
+ *     所以绕过 Worker 直接打数据库也写不进去（见 guestbook_guard 触发器）。
+ *   - 登录会话是 HMAC 签名的短期 token，存在浏览器 localStorage，发留言时放 Authorization 头。
  *
- * 部署：见同目录 wrangler.toml（wrangler deploy），或在 Cloudflare 控制台
- * Workers → 创建 → 粘贴本文件 → 设置 → 域和路由 → 添加自定义域 api.yuxuankang.cv。
+ * 部署所需 Secrets（wrangler secret put / 控制台设置）：
+ *   GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET、SESSION_SECRET、GUESTBOOK_SIGN_SECRET
+ * 其中 GUESTBOOK_SIGN_SECRET 必须与数据库 guestbook_guard() 里的 gb_secret 一致。
  */
 
 const UPSTREAM = 'https://coco-site.app.workbuddy.host'
 const APP_ORIGIN = 'https://coco-site.app.workbuddy.host'
 const PUBLISHABLE_KEY = 'wbpk_Xz39AVGe7nWDUenONR8hgP_yqRt62WTvFSrNypbbcHQ4MHuDK6tgyS8'
 const PROXY_PREFIX = '/.cloud/database/rest'
+const DEFAULT_RETURN = 'https://yuxuankang.cv/#/guestbook'
+
+const SESSION_TTL = 7 * 24 * 3600 // 登录状态 7 天
+const STATE_TTL = 600 // OAuth state 10 分钟
+const AUTH_CLOCK_SKEW = 300 // 留言签名时间戳允许 ±5 分钟
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
 
 const ALLOWED_ORIGINS = new Set([
   'https://yuxuankang.cv',
@@ -61,8 +72,133 @@ function json(data, status, origin) {
   return new Response(JSON.stringify(data), { status, headers })
 }
 
+function htmlPage(title, message, status = 503) {
+  const body = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;line-height:1.8;color:#334155"><h2 style="color:#0f172a">${title}</h2><p>${message}</p></body></html>`
+  return new Response(body, {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
+}
+
+function nowSec() {
+  return Math.floor(Date.now() / 1000)
+}
+
+function toB64url(bytes) {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+function fromB64url(text) {
+  const padded = text.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(text.length / 4) * 4, '=')
+  const binary = atob(padded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+async function hmacBytes(secret, data) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(data))
+  return new Uint8Array(sig)
+}
+
+async function hmacHex(secret, data) {
+  const bytes = await hmacBytes(secret, data)
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) out += bytes[i].toString(16).padStart(2, '0')
+  return out
+}
+
+async function hmacB64url(secret, data) {
+  return toB64url(await hmacBytes(secret, data))
+}
+
+async function signToken(secret, payload) {
+  const body = toB64url(encoder.encode(JSON.stringify(payload)))
+  const sig = await hmacB64url(secret, body)
+  return `${body}.${sig}`
+}
+
+async function verifyToken(secret, token) {
+  if (!secret || typeof token !== 'string') return null
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [body, sig] = parts
+  if (!body || !sig) return null
+  const expected = await hmacB64url(secret, body)
+  if (!safeEqual(sig, expected)) return null
+  try {
+    const payload = JSON.parse(decoder.decode(fromB64url(body)))
+    if (!payload || typeof payload.exp !== 'number' || payload.exp < nowSec()) return null
+    return payload
+  } catch {
+    return null
+  }
+}
+
+function readCookie(request, name) {
+  const header = request.headers.get('Cookie') || ''
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx === -1) continue
+    if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim()
+  }
+  return ''
+}
+
+function clearStateCookie() {
+  return 'gb_oauth_state=; Max-Age=0; Path=/auth/github; HttpOnly; Secure; SameSite=Lax'
+}
+
+function sanitizeReturn(raw) {
+  if (!raw) return ''
+  try {
+    const u = new URL(raw)
+    if (!isAllowedOrigin(u.origin)) return ''
+    if (u.protocol === 'http:' && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(u.origin)) return ''
+    return u.toString()
+  } catch {
+    return ''
+  }
+}
+
+function withParam(urlText, key, value) {
+  const u = new URL(urlText)
+  u.searchParams.set(key, value)
+  return u.toString()
+}
+
+function publicRow(row) {
+  if (!row || typeof row !== 'object') return null
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    content: row.content,
+    reply: row.reply ?? null,
+    replied_at: row.replied_at ?? null,
+    created_at: row.created_at,
+    github_login: row.github_login || null,
+  }
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env = {}) {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin') || ''
     const originAllowed = !origin || isAllowedOrigin(origin)
@@ -79,21 +215,241 @@ export default {
       headers.set(
         'Access-Control-Allow-Headers',
         request.headers.get('Access-Control-Request-Headers') ||
-          'x-wb-webapp-access-key, content-type, accept, prefer, range',
+          'x-wb-webapp-access-key, content-type, accept, prefer, range, authorization',
       )
       headers.set('Access-Control-Max-Age', '86400')
       return new Response(null, { status: 204, headers })
     }
 
     if (request.method === 'GET' && url.pathname === '/') {
-      return json({ ok: true, service: 'coco-cloud-proxy' }, 200, origin)
+      return json(
+        {
+          ok: true,
+          service: 'coco-cloud-proxy',
+          auth_configured: Boolean(
+            env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && env.SESSION_SECRET && env.GUESTBOOK_SIGN_SECRET,
+          ),
+        },
+        200,
+        origin,
+      )
     }
 
+    /* ---------- GitHub OAuth：发起登录 ---------- */
+    if (url.pathname === '/auth/github/start' && request.method === 'GET') {
+      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.SESSION_SECRET) {
+        return htmlPage('尚未配置 GitHub 登录', '站长还没有配置 GitHub OAuth，请稍后再试。')
+      }
+      const ret = sanitizeReturn(url.searchParams.get('return') || '') || DEFAULT_RETURN
+      const nonce = toB64url(crypto.getRandomValues(new Uint8Array(16)))
+      const state = await signToken(env.SESSION_SECRET, {
+        typ: 'oauth_state',
+        n: nonce,
+        ret,
+        exp: nowSec() + STATE_TTL,
+      })
+
+      const gh = new URL('https://github.com/login/oauth/authorize')
+      gh.searchParams.set('client_id', env.GITHUB_CLIENT_ID)
+      gh.searchParams.set('redirect_uri', `${url.origin}/auth/github/callback`)
+      gh.searchParams.set('scope', 'read:user')
+      gh.searchParams.set('state', state)
+      gh.searchParams.set('allow_signup', 'true')
+
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: gh.toString(),
+          'Set-Cookie': `gb_oauth_state=${nonce}; Max-Age=${STATE_TTL}; Path=/auth/github; HttpOnly; Secure; SameSite=Lax`,
+          'Cache-Control': 'no-store',
+        },
+      })
+    }
+
+    /* ---------- GitHub OAuth：回调 ---------- */
+    if (url.pathname === '/auth/github/callback' && request.method === 'GET') {
+      let ret = DEFAULT_RETURN
+      const fail = (code) =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: withParam(ret, 'gh_error', code),
+            'Set-Cookie': clearStateCookie(),
+            'Cache-Control': 'no-store',
+          },
+        })
+
+      try {
+        if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET || !env.SESSION_SECRET) {
+          return fail('not_configured')
+        }
+        const state = await verifyToken(env.SESSION_SECRET, url.searchParams.get('state'))
+        if (!state || state.typ !== 'oauth_state' || typeof state.n !== 'string') return fail('state')
+        ret = sanitizeReturn(state.ret || '') || DEFAULT_RETURN
+
+        const cookieNonce = readCookie(request, 'gb_oauth_state')
+        if (!cookieNonce || !safeEqual(cookieNonce, state.n)) return fail('state')
+
+        const ghError = url.searchParams.get('error')
+        if (ghError) return fail(ghError === 'access_denied' ? 'cancelled' : 'failed')
+
+        const code = url.searchParams.get('code')
+        if (!code) return fail('failed')
+
+        const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': 'coco-site-guestbook',
+          },
+          body: new URLSearchParams({
+            client_id: env.GITHUB_CLIENT_ID,
+            client_secret: env.GITHUB_CLIENT_SECRET,
+            code,
+            redirect_uri: `${url.origin}/auth/github/callback`,
+          }).toString(),
+        })
+        const tokenData = await tokenRes.json().catch(() => null)
+        if (!tokenRes.ok || !tokenData || !tokenData.access_token) return fail('exchange')
+
+        const userRes = await fetch('https://api.github.com/user', {
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'coco-site-guestbook',
+          },
+        })
+        const user = await userRes.json().catch(() => null)
+        if (!userRes.ok || !user || !user.login || !user.id) return fail('profile')
+
+        const session = await signToken(env.SESSION_SECRET, {
+          sub: user.id,
+          login: String(user.login),
+          avatar: typeof user.avatar_url === 'string' ? user.avatar_url : '',
+          iat: nowSec(),
+          exp: nowSec() + SESSION_TTL,
+        })
+
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: withParam(ret, 'gh_session', session),
+            'Set-Cookie': clearStateCookie(),
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+          },
+        })
+      } catch (err) {
+        return fail('failed')
+      }
+    }
+
+    /* ---------- 发布留言：必须带有效 GitHub 会话 ---------- */
+    if (url.pathname === '/guestbook/post') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'guestbook_unavailable' }, 503, origin)
+      }
+
+      const auth = request.headers.get('Authorization') || ''
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      const session = await verifyToken(env.SESSION_SECRET, token)
+      if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+      if (!body || typeof body.content !== 'string') {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+      const content = body.content.trim()
+      if (!content || content.length > 500) {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+
+      const login = String(session.login)
+      const githubId = Number(session.sub)
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login) || !Number.isSafeInteger(githubId) || githubId <= 0) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+
+      const ts = nowSec()
+      const payload = [login, String(githubId), login, String(ts), content].join('\n')
+      const sig = await hmacHex(env.GUESTBOOK_SIGN_SECRET, payload)
+
+      let upstream
+      try {
+        upstream = await fetch(`${UPSTREAM}/.cloud/database/rest/guestbook_messages`, {
+          method: 'POST',
+          headers: {
+            'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+            'content-type': 'application/json',
+            Accept: 'application/json',
+            Prefer: 'return=representation',
+            Origin: APP_ORIGIN,
+          },
+          body: JSON.stringify({
+            nickname: login,
+            content,
+            github_login: login,
+            github_id: githubId,
+            auth_ts: ts,
+            auth_sig: sig,
+          }),
+        })
+      } catch (err) {
+        return json({ error: 'guestbook_unreachable' }, 502, origin)
+      }
+
+      const text = await upstream.text()
+      let data = null
+      try {
+        data = JSON.parse(text)
+      } catch {
+        /* 上游偶尔回空 body */
+      }
+
+      if (!upstream.ok) {
+        const raw = `${data && data.message ? data.message : ''} ${data && data.details ? data.details : ''} ${text}`
+        let code = 'guestbook_failed'
+        for (const candidate of [
+          'guestbook_auth_required',
+          'guestbook_duplicate',
+          'guestbook_rate_limited',
+          'guestbook_busy',
+        ]) {
+          if (raw.includes(candidate)) {
+            code = candidate
+            break
+          }
+        }
+        if (code === 'guestbook_failed' && ((data && data.code === '23514') || raw.includes('23514'))) {
+          code = 'guestbook_bad_length'
+        }
+        const status = upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502
+        return json({ error: code }, status, origin)
+      }
+
+      const row = Array.isArray(data) ? data[0] : data
+      return json({ message: publicRow(row) }, 201, origin)
+    }
+
+    /* ---------- 数据库只读代理 ---------- */
     if (!url.pathname.startsWith(PROXY_PREFIX)) {
       return json({ error: 'not_found' }, 404, origin)
     }
     if (!originAllowed) {
       return json({ error: 'origin_not_allowed' }, 403)
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return json({ error: 'method_not_allowed' }, 405, origin)
     }
     if (request.headers.get('x-wb-webapp-access-key') !== PUBLISHABLE_KEY) {
       return json({ error: 'invalid_access_key' }, 403, origin)
@@ -106,17 +462,11 @@ export default {
     }
     headers.set('Origin', APP_ORIGIN)
 
-    let body
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      body = await request.arrayBuffer()
-    }
-
     let upstream
     try {
       upstream = await fetch(UPSTREAM + url.pathname + url.search, {
         method: request.method,
         headers,
-        body,
         redirect: 'manual',
       })
     } catch (err) {

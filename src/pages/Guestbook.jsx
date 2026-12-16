@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconArrowRight, IconArrowUpRight } from '../components/Icons.jsx'
+import { IconArrowRight, IconArrowUpRight, IconGithub } from '../components/Icons.jsx'
+import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, loginUrl } from '../lib/auth.js'
 import { LIMITS, describeError, fetchMessages, postMessage } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
@@ -57,6 +58,7 @@ function fullTime(iso) {
 
 function MessageCard({ message, index }) {
   const nickname = message.nickname || '匿名'
+  const githubLogin = message.github_login || ''
   return (
     <article
       className="gb-item rounded-2xl border border-black/8 bg-white/70 p-5 backdrop-blur transition duration-300 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-soft sm:p-6 dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/20"
@@ -70,7 +72,20 @@ function MessageCard({ message, index }) {
           {nickname.slice(0, 1).toUpperCase()}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">{nickname}</p>
+          <p className="flex items-center gap-1.5 text-sm font-medium">
+            <span className="truncate">{githubLogin ? `@${githubLogin}` : nickname}</span>
+            {githubLogin && (
+              <a
+                href={`https://github.com/${encodeURIComponent(githubLogin)}`}
+                target="_blank"
+                rel="noreferrer"
+                title="通过 GitHub 登录"
+                className="inline-flex shrink-0 text-zinc-400 transition hover:text-ink dark:text-zinc-500 dark:hover:text-white"
+              >
+                <IconGithub className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </p>
           <p className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500" title={fullTime(message.created_at)}>
             {timeAgo(message.created_at)}
           </p>
@@ -123,9 +138,10 @@ export default function Guestbook() {
   const [loadError, setLoadError] = useState('')
   const [loadingMore, setLoadingMore] = useState(false)
 
-  const [nickname, setNickname] = useState(() => readLS('coco:guestbook:nick') || '')
+  const [session, setSession] = useState(() => getSession())
+  const [authError, setAuthError] = useState('')
+
   const [content, setContent] = useState('')
-  const [honeypot, setHoneypot] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
@@ -162,6 +178,13 @@ export default function Guestbook() {
     load(0)
   }, [load])
 
+  /* 处理 GitHub 回调：把 ?gh_session= 存起来并清掉地址栏参数 */
+  useEffect(() => {
+    const result = consumeAuthRedirect()
+    if (result.session) setSession(result.session)
+    if (result.error) setAuthError(result.error)
+  }, [])
+
   useEffect(() => {
     const tick = () => {
       const last = Number(readLS(LAST_KEY) || 0)
@@ -181,31 +204,33 @@ export default function Guestbook() {
     noticeTimer.current = window.setTimeout(() => setNotice(''), 3500)
   }
 
+  const handleLogout = () => {
+    clearSession()
+    setSession(null)
+    setAuthError('')
+    setFormError('')
+    setNotice('')
+  }
+
   const handleSubmit = async (event) => {
     event.preventDefault()
     if (submitting) return
-    setFormError('')
-
-    const nick = nickname.trim()
-    const body = content.trim()
-
-    // 蜜罐：正常用户看不到这个框，填了就是机器人，直接假装成功
-    if (honeypot) {
-      setContent('')
-      flash('留言已发布。')
+    if (!session) {
+      setAuthError('expired')
       return
     }
-    if (!nick) return setFormError('先填个昵称吧。')
-    if (nick.length > LIMITS.nickname) return setFormError(`昵称最多 ${LIMITS.nickname} 个字。`)
+    setFormError('')
+
+    const body = content.trim()
     if (!body) return setFormError('留言内容不能为空。')
     if (body.length > LIMITS.content) return setFormError(`留言最多 ${LIMITS.content} 个字。`)
     if (cooldown > 0) return setFormError(`刚发过一条，${cooldown} 秒后再来～`)
 
     setSubmitting(true)
     try {
-      const created = await postMessage({ nickname: nick, content: body })
-      writeLS('coco:guestbook:nick', nick)
+      const created = await postMessage({ content: body })
       writeLS(LAST_KEY, String(Date.now()))
+      setCooldown(Math.ceil(COOLDOWN_MS / 1000))
       if (created) {
         setRows((prev) => [created, ...prev.filter((r) => r.id !== created.id)])
       }
@@ -213,7 +238,15 @@ export default function Guestbook() {
       flash('留言已发布，谢谢你的话～')
       listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } catch (error) {
-      setFormError(describeError(error.cause || error))
+      const cause = error.cause || error
+      const raw = `${cause.code || ''} ${cause.message || ''}`
+      if (raw.includes('guestbook_auth_required')) {
+        clearSession()
+        setSession(null)
+        setAuthError('expired')
+      } else {
+        setFormError(describeError(cause))
+      }
     } finally {
       setSubmitting(false)
     }
@@ -234,77 +267,119 @@ export default function Guestbook() {
           <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-500">Guestbook</p>
           <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-[2.6rem]">留言板</h1>
           <p className="mt-4 max-w-xl text-[15px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
-            不用登录，填个昵称就能说两句。提问、吐槽、纠错都欢迎，看到后会回复。
+            用 GitHub 登录后留言。提问、吐槽、纠错都欢迎，看到后会回复。
           </p>
         </header>
 
-        <form
-          onSubmit={handleSubmit}
-          noValidate
-          className="stagger relative mt-9 rounded-3xl border border-black/8 bg-white/70 p-5 shadow-soft backdrop-blur sm:p-7 dark:border-white/10 dark:bg-white/[0.04]"
-        >
-          <div className="flex flex-col gap-4">
-            <label className="block sm:max-w-[14rem]">
-              <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">昵称</span>
-              <input
-                type="text"
-                name="nickname"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                maxLength={LIMITS.nickname}
-                autoComplete="nickname"
-                placeholder="怎么称呼你？"
-                className="mt-1.5 w-full rounded-xl border border-black/10 bg-white/80 px-3.5 py-2.5 text-[15px] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
-              />
-            </label>
-
-            <label className="block">
-              <span className="flex items-baseline justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                留言
-                <span className={`font-mono text-[11px] font-normal ${content.length > LIMITS.content ? 'text-rose-500' : 'text-zinc-400 dark:text-zinc-500'}`}>
-                  {content.length}/{LIMITS.content}
-                </span>
+        {!session ? (
+          <div className="stagger relative mt-9 rounded-3xl border border-black/8 bg-white/70 p-5 shadow-soft backdrop-blur sm:p-7 dark:border-white/10 dark:bg-white/[0.04]">
+            <div className="flex flex-col items-center px-2 py-6 text-center sm:py-8">
+              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-ink text-white shadow-lg shadow-ink/15 dark:bg-white dark:text-ink">
+                <IconGithub className="h-6 w-6" />
               </span>
-              <textarea
-                name="content"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                rows={4}
-                maxLength={LIMITS.content}
-                placeholder="想说的话写在这里……"
-                className="mt-1.5 w-full resize-y rounded-xl border border-black/10 bg-white/80 px-3.5 py-3 text-[15px] leading-[1.75] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
-              />
-            </label>
+              <p className="mt-4 text-[15px] font-medium">用 GitHub 登录后留言</p>
+              <p className="mt-1.5 max-w-sm text-[13px] leading-[1.8] text-zinc-500 dark:text-zinc-400">
+                留言会署名你的 GitHub 用户名。只读取公开的用户名和头像，不会访问仓库或邮箱。
+              </p>
+              {authError && (
+                <p role="alert" className="mt-3 text-[12.5px] text-rose-500">
+                  {authErrorMessage(authError)}
+                </p>
+              )}
+              <a
+                href={loginUrl()}
+                className="mt-5 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/20 dark:bg-white dark:text-ink"
+              >
+                <IconGithub className="h-4 w-4" />
+                使用 GitHub 登录
+              </a>
+              <p className="mt-4 text-[11.5px] text-zinc-400 dark:text-zinc-500">
+                会跳到 GitHub 授权页，同意后自动回到这里
+              </p>
+            </div>
           </div>
+        ) : (
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className="stagger relative mt-9 rounded-3xl border border-black/8 bg-white/70 p-5 shadow-soft backdrop-blur sm:p-7 dark:border-white/10 dark:bg-white/[0.04]"
+          >
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center gap-3 rounded-2xl border border-black/8 bg-black/[0.025] px-3.5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
+                {session.avatar ? (
+                  <img
+                    src={session.avatar}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-9 shrink-0 rounded-full bg-zinc-200 object-cover dark:bg-zinc-700"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-ink text-[13px] font-semibold text-white dark:bg-white dark:text-ink"
+                  >
+                    {session.login.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-1.5 text-sm font-medium">
+                    <span className="truncate">@{session.login}</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <IconGithub className="h-3 w-3" />
+                      已登录
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">留言将以此 GitHub 账号署名</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="shrink-0 rounded-full px-3 py-1.5 text-[12px] text-zinc-500 transition hover:bg-black/5 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                >
+                  退出
+                </button>
+              </div>
 
-          {/* 蜜罐：真人不该看到它 */}
-          <div className="absolute -left-[9999px] top-0 h-0 w-0 overflow-hidden" aria-hidden="true">
-            <label>
-              网站
-              <input type="text" name="website" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
-            </label>
-          </div>
+              <label className="block">
+                <span className="flex items-baseline justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  留言
+                  <span className={`font-mono text-[11px] font-normal ${content.length > LIMITS.content ? 'text-rose-500' : 'text-zinc-400 dark:text-zinc-500'}`}>
+                    {content.length}/{LIMITS.content}
+                  </span>
+                </span>
+                <textarea
+                  name="content"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  rows={4}
+                  maxLength={LIMITS.content}
+                  placeholder="想说的话写在这里……"
+                  className="mt-1.5 w-full resize-y rounded-xl border border-black/10 bg-white/80 px-3.5 py-3 text-[15px] leading-[1.75] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
+                />
+              </label>
+            </div>
 
-          <div className="mt-4 flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p
-              aria-live="polite"
-              className={`min-h-[1.25rem] text-[12.5px] ${
-                formError ? 'text-rose-500' : notice ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 dark:text-zinc-500'
-              }`}
-            >
-              {formError || notice || (cooldown > 0 ? `刚发过一条，${cooldown} 秒后可以再发` : '')}
-            </p>
+            <div className="mt-4 flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p
+                aria-live="polite"
+                className={`min-h-[1.25rem] text-[12.5px] ${
+                  formError ? 'text-rose-500' : notice ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400 dark:text-zinc-500'
+                }`}
+              >
+                {formError || notice || (cooldown > 0 ? `刚发过一条，${cooldown} 秒后可以再发` : '')}
+              </p>
 
-            <button
-              type="submit"
-              disabled={submitting || cooldown > 0}
-              className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none dark:bg-white dark:text-ink"
-            >
-              {submitting ? '发布中…' : '发布留言'}
-              {!submitting && <IconArrowRight className="h-3.5 w-3.5" />}
-            </button>
-          </div>
-        </form>
+              <button
+                type="submit"
+                disabled={submitting || cooldown > 0}
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:shadow-none dark:bg-white dark:text-ink"
+              >
+                {submitting ? '发布中…' : '发布留言'}
+                {!submitting && <IconArrowRight className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </form>
+        )}
 
         <section ref={listRef} className="mt-12 scroll-mt-24" aria-label="留言列表">
           <div className="mb-5 flex items-baseline justify-between">

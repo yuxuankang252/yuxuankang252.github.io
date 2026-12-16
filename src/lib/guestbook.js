@@ -1,24 +1,28 @@
+import { AUTH_BASE, getSession } from './auth.js'
 import { getCloud } from './cloud.js'
 
 const TABLE = 'guestbook_messages'
-const COLUMNS = 'id, nickname, content, reply, replied_at, created_at'
+const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login'
 
 /* 与服务端 CHECK 约束保持一致，前端只做提前提示 */
 export const LIMITS = {
-  nickname: 24,
   content: 500,
 }
 
 export const PAGE_SIZE = 8
 
-/* 把 PostgREST / Postgres 的错误翻译成用户看得懂的话 */
+/* 把 Worker / PostgREST / Postgres 的错误翻译成用户看得懂的话 */
 export function describeError(error) {
   if (!error) return '出了点问题，稍后再试。'
-  const raw = `${error.message || ''} ${error.details || ''}`
+  const raw = `${error.message || ''} ${error.details || ''} ${error.code || ''}`
 
-  if (raw.includes('guestbook_rate_limited')) return '同一个昵称 10 分钟内最多发 3 条，先歇一会儿吧。'
+  if (raw.includes('guestbook_auth_required')) return '登录已失效，请重新用 GitHub 登录。'
+  if (raw.includes('guestbook_bad_content') || raw.includes('guestbook_bad_length')) return '留言内容不能为空，且最多 500 个字。'
+  if (raw.includes('guestbook_rate_limited')) return '10 分钟内最多发 3 条，先歇一会儿吧。'
   if (raw.includes('guestbook_duplicate')) return '这条留言刚刚已经发过了，别重复提交～'
-  if (error.code === '23514') return '昵称或留言长度不符合要求，检查一下再发。'
+  if (raw.includes('guestbook_busy')) return '留言板这会儿有点忙，过一分钟再试。'
+  if (raw.includes('guestbook_unavailable') || raw.includes('guestbook_unreachable')) return '留言板暂时不可用，请稍后再试。'
+  if (error.code === '23514') return '留言长度不符合要求，检查一下再发。'
   if (error.code === '42501' || error.code === '42P01') return '留言板暂时不可用，请稍后再试。'
   if (error.code === 'PGRST301' || /fetch|network|Failed/i.test(raw)) return '网络好像断了，检查一下网络再试。'
   return '发送失败，请稍后再试。'
@@ -41,12 +45,39 @@ export async function fetchMessages({ page = 0, pageSize = PAGE_SIZE } = {}) {
   return { rows: all.slice(0, pageSize), hasMore: all.length > pageSize }
 }
 
-export async function postMessage({ nickname, content }) {
-  const { data, error } = await getCloud()
-    .database.from(TABLE)
-    .insert({ nickname: nickname.trim(), content: content.trim() })
-    .select(COLUMNS)
+/* 发留言必须带 GitHub 登录会话：Worker 验签后才会代签写入数据库 */
+export async function postMessage({ content }) {
+  const session = getSession()
+  if (!session?.token) {
+    throw Object.assign(new Error('login required'), {
+      cause: { code: 'guestbook_auth_required', message: 'guestbook_auth_required' },
+    })
+  }
 
-  if (error) throw Object.assign(new Error(error.message || 'insert failed'), { cause: error })
-  return data?.[0] || null
+  let res
+  try {
+    res = await fetch(`${AUTH_BASE}/guestbook/post`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ content: content.trim() }),
+    })
+  } catch {
+    throw Object.assign(new Error('network error'), { cause: { code: 'network', message: 'fetch failed' } })
+  }
+
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    /* 非 JSON 响应，按状态码兜底 */
+  }
+
+  if (!res.ok) {
+    const code = data?.error || `http_${res.status}`
+    throw Object.assign(new Error(code), { cause: { code, message: code } })
+  }
+  return data?.message || null
 }

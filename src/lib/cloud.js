@@ -12,6 +12,8 @@ const PROXY_ENDPOINT = 'https://api.yuxuankang.cv'
 
 export const publicConfig = {
   endpoint: import.meta.env.VITE_CLOUD_ENDPOINT || (import.meta.env.DEV ? DIRECT_ENDPOINT : PROXY_ENDPOINT),
+  /* GitHub 登录与发留言统一走 Worker（不随 dev/prod 变） */
+  authEndpoint: PROXY_ENDPOINT,
   oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
   publishableKey: 'wbpk_Xz39AVGe7nWDUenONR8hgP_yqRt62WTvFSrNypbbcHQ4MHuDK6tgyS8',
 }

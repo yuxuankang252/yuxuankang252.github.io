@@ -2,7 +2,7 @@ import { AUTH_BASE, getSession } from './auth.js'
 import { getCloud } from './cloud.js'
 
 const TABLE = 'guestbook_messages'
-const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login, liked_by'
+const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login, github_id, liked_by'
 
 /* 与服务端 CHECK 约束保持一致，前端只做提前提示 */
 export const LIMITS = {
@@ -48,13 +48,15 @@ export async function fetchMessages({ page = 0, pageSize = PAGE_SIZE } = {}) {
   return { rows: all.slice(0, pageSize), hasMore: all.length > pageSize }
 }
 
-/* 管理员 GitHub id 名单（公开可读，用来决定是否显示回复/删除按钮；
+/* 管理员名单（公开可读，用来决定是否显示回复/删除按钮、以及留言署名；
    真正的权限校验在 Worker 与数据库函数里） */
-export async function fetchAdminIds() {
+export async function fetchAdmins() {
   try {
-    const { data, error } = await getCloud().database.from('guestbook_admins').select('github_id')
+    const { data, error } = await getCloud().database.from('guestbook_admins').select('github_id, github_login')
     if (error || !Array.isArray(data)) return []
-    return data.map((row) => Number(row.github_id)).filter((id) => Number.isSafeInteger(id) && id > 0)
+    return data
+      .map((row) => ({ id: Number(row.github_id), login: String(row.github_login || '') }))
+      .filter((a) => Number.isSafeInteger(a.id) && a.id > 0)
   } catch {
     return []
   }

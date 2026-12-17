@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconArrowUpRight, IconGithub, IconHeart, IconTrash } from '../components/Icons.jsx'
 import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl, OWNER_GITHUB_ID } from '../lib/auth.js'
-import { LIMITS, deleteMessage, describeError, fetchAdminIds, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
+import { LIMITS, deleteMessage, describeError, fetchAdmins, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -37,6 +37,26 @@ function toneOf(name) {
   return TONES[hash % TONES.length]
 }
 
+/* 署名规则：站长显示「Coco」，管理员在原名前加「Coco」（如 Coco @mogumc），
+   普通用户显示 @GitHub 用户名。只影响展示，权限判断仍在服务端。 */
+const OWNER_LOGIN = 'yuxuankang252'
+
+function displayName(login, githubId, admins) {
+  if (!login) return ''
+  const id = Number(githubId)
+  const sameId = Number.isSafeInteger(id) && id > 0
+  if ((sameId && id === OWNER_GITHUB_ID) || login.toLowerCase() === OWNER_LOGIN) return 'Coco'
+  const isAdmin =
+    (sameId && admins.some((a) => a.id === id)) ||
+    admins.some((a) => a.login && a.login.toLowerCase() === login.toLowerCase())
+  return isAdmin ? `Coco @${login}` : `@${login}`
+}
+
+function initialOf(login, label) {
+  if (login) return login.slice(0, 1).toUpperCase()
+  return (label || '?').slice(0, 1).toUpperCase()
+}
+
 function timeAgo(iso) {
   const then = new Date(iso).getTime()
   if (Number.isNaN(then)) return ''
@@ -56,9 +76,10 @@ function fullTime(iso) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-function MessageCard({ message, index, isOwner, session, onUpdated, onDeleted }) {
+function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDeleted }) {
   const nickname = message.nickname || '匿名'
   const githubLogin = message.github_login || ''
+  const shownName = displayName(githubLogin, message.github_id, admins || []) || nickname
 
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -167,19 +188,21 @@ function MessageCard({ message, index, isOwner, session, onUpdated, onDeleted })
       <div className="flex items-center gap-3">
         <span
           aria-hidden="true"
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br text-[13px] font-semibold text-white ${toneOf(nickname)}`}
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br text-[13px] font-semibold text-white ${toneOf(githubLogin || nickname)}`}
         >
-          {nickname.slice(0, 1).toUpperCase()}
+          {initialOf(githubLogin, nickname)}
         </span>
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5 text-sm font-medium">
-            <span className="truncate">{githubLogin ? `@${githubLogin}` : nickname}</span>
+            <span className="truncate" title={githubLogin ? `@${githubLogin}` : nickname}>
+              {shownName}
+            </span>
             {githubLogin && (
               <a
                 href={`https://github.com/${encodeURIComponent(githubLogin)}`}
                 target="_blank"
                 rel="noreferrer"
-                title="通过 GitHub 登录"
+                title={`通过 GitHub 登录 · @${githubLogin}`}
                 className="inline-flex shrink-0 text-zinc-400 transition hover:text-ink dark:text-zinc-500 dark:hover:text-white"
               >
                 <IconGithub className="h-3.5 w-3.5" />
@@ -368,7 +391,7 @@ export default function Guestbook() {
 
   const [session, setSession] = useState(() => getSession())
   const [authError, setAuthError] = useState('')
-  const [adminIds, setAdminIds] = useState([])
+  const [admins, setAdmins] = useState([])
 
   const [content, setContent] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -407,11 +430,11 @@ export default function Guestbook() {
     load(0)
   }, [load])
 
-  /* 管理员名单：决定是否显示回复/删除按钮（权限校验在服务端） */
+  /* 管理员名单：决定是否显示回复/删除按钮与留言署名（权限校验在服务端） */
   useEffect(() => {
     let alive = true
-    fetchAdminIds().then((ids) => {
-      if (alive) setAdminIds(ids)
+    fetchAdmins().then((list) => {
+      if (alive) setAdmins(list)
     })
     return () => {
       alive = false
@@ -493,7 +516,11 @@ export default function Guestbook() {
   }
 
   const canLoadMore = hasMore && !loading && !loadError
-  const owner = isOwnerSession(session) || (!!session && adminIds.includes(Number(session.sub)))
+  const owner =
+    isOwnerSession(session) ||
+    (!!session &&
+      (admins.some((a) => a.id === Number(session.sub)) ||
+        admins.some((a) => a.login && a.login.toLowerCase() === String(session.login || '').toLowerCase())))
   const isSiteOwner = Number(session?.sub) === OWNER_GITHUB_ID
 
   const handleReplied = useCallback((updated) => {
@@ -574,7 +601,9 @@ export default function Guestbook() {
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-1.5 text-sm font-medium">
-                    <span className="truncate">@{session.login}</span>
+                    <span className="truncate" title={`@${session.login}`}>
+                      {displayName(session.login, session.sub, admins)}
+                    </span>
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
                       <IconGithub className="h-3 w-3" />
                       已登录
@@ -671,6 +700,7 @@ export default function Guestbook() {
                   index={index}
                   isOwner={owner}
                   session={session}
+                  admins={admins}
                   onUpdated={handleReplied}
                   onDeleted={handleDeleted}
                 />

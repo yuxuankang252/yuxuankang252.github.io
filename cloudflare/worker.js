@@ -203,6 +203,7 @@ function publicRow(row) {
     replied_at: row.replied_at ?? null,
     created_at: row.created_at,
     github_login: row.github_login || null,
+    github_id: row.github_id ?? null,
     liked_by: Array.isArray(row.liked_by) ? row.liked_by : [],
   }
 }

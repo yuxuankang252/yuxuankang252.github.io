@@ -2,7 +2,9 @@ import { AUTH_BASE, getSession } from './auth.js'
 import { getCloud } from './cloud.js'
 
 const TABLE = 'guestbook_messages'
-const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login, github_id, liked_by'
+const REPLY_TABLE = 'guestbook_replies'
+const COLUMNS = 'id, nickname, content, created_at, github_login, github_id, liked_by'
+const REPLY_COLUMNS = 'id, message_id, author_id, author_login, content, created_at'
 
 /* 与服务端 CHECK 约束保持一致，前端只做提前提示 */
 export const LIMITS = {
@@ -45,7 +47,32 @@ export async function fetchMessages({ page = 0, pageSize = PAGE_SIZE } = {}) {
 
   if (error) throw Object.assign(new Error(error.message || 'load failed'), { cause: error })
   const all = data || []
-  return { rows: all.slice(0, pageSize), hasMore: all.length > pageSize }
+  const rows = all.slice(0, pageSize)
+  const replies = await fetchReplies(rows.map((r) => r.id))
+  return { rows: rows.map((row) => ({ ...row, replies: replies.get(row.id) || [] })), hasMore: all.length > pageSize }
+}
+
+/* 批量拉取若干条留言的回复（公开可读），按留言 id 分组、时间正序 */
+export async function fetchReplies(messageIds) {
+  const ids = (messageIds || []).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
+  const grouped = new Map()
+  if (ids.length === 0) return grouped
+  try {
+    const { data, error } = await getCloud()
+      .database.from(REPLY_TABLE)
+      .select(REPLY_COLUMNS)
+      .in('message_id', ids)
+      .order('created_at', { ascending: true })
+    if (error || !Array.isArray(data)) return grouped
+    for (const row of data) {
+      const key = Number(row.message_id)
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(row)
+    }
+  } catch {
+    /* 回复加载失败不影响留言列表展示 */
+  }
+  return grouped
 }
 
 /* 管理员名单（公开可读，用来决定是否显示回复/删除按钮、以及留言署名；
@@ -136,16 +163,16 @@ async function postWithSession(path, payload) {
   return data
 }
 
-/* 站长回复留言：同样走 Worker，服务端会校验站长身份并签名 */
-export async function replyMessage({ id, reply }) {
-  const data = await postWithSession('/guestbook/reply', { id, reply: reply.trim() })
-  return data?.message || null
+/* 管理员回复留言：新增一条回复（一条留言可以回复多条），走 Worker 校验身份并签名 */
+export async function addReply({ id, content }) {
+  const data = await postWithSession('/guestbook/reply', { id, content: content.trim() })
+  return data?.reply || null
 }
 
-/* 删除回复：管理员清空某条留言的回复（服务端校验身份并签名） */
-export async function deleteReply({ id }) {
-  const data = await postWithSession('/guestbook/reply/delete', { id })
-  return data?.message || null
+/* 删除某一条回复：按回复 id 删除（服务端校验管理员身份并签名） */
+export async function deleteReply({ replyId }) {
+  const data = await postWithSession('/guestbook/reply/delete', { replyId })
+  return data?.deleted === true
 }
 
 /* 删除留言：站长可删任意，普通用户只能删自己的（服务端校验） */

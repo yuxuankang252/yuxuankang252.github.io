@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconArrowUpRight, IconGithub, IconHeart, IconTrash } from '../components/Icons.jsx'
 import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl, OWNER_GITHUB_ID } from '../lib/auth.js'
-import { LIMITS, deleteMessage, deleteReply, describeError, fetchAdmins, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
+import { LIMITS, addReply, deleteMessage, deleteReply, describeError, fetchAdmins, fetchMessages, postMessage, toggleLike } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -128,6 +128,7 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
   const githubLogin = message.github_login || ''
   const shownName = displayName(githubLogin, message.github_id) || nickname
   const isAdminAuthor = isAdminAccount(githubLogin, message.github_id, admins || [])
+  const replies = Array.isArray(message.replies) ? message.replies : []
 
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -137,8 +138,8 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
   const [liking, setLiking] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [confirmingReplyDelete, setConfirmingReplyDelete] = useState(false)
-  const [deletingReply, setDeletingReply] = useState(false)
+  const [confirmingReplyDelete, setConfirmingReplyDelete] = useState(null)
+  const [deletingReply, setDeletingReply] = useState(null)
   const [actionError, setActionError] = useState('')
 
   const myLogin = session?.login || ''
@@ -147,12 +148,12 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
   const isAuthor = !!myLogin && !!githubLogin && githubLogin.toLowerCase() === myLogin.toLowerCase()
   const canDelete = isOwner || isAuthor
 
-  const startEdit = () => {
-    setDraft(message.reply || '')
+  const startReply = () => {
+    setDraft('')
     setReplyError('')
     setActionError('')
     setConfirmingDelete(false)
-    setConfirmingReplyDelete(false)
+    setConfirmingReplyDelete(null)
     setEditing(true)
   }
 
@@ -181,8 +182,9 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
     setSaving(true)
     setReplyError('')
     try {
-      const updated = await replyMessage({ id: message.id, reply: text })
-      if (updated) onUpdated?.({ ...message, ...updated })
+      const created = await addReply({ id: message.id, content: text })
+      if (created) onUpdated?.({ ...message, replies: [...replies, created] })
+      setDraft('')
       setEditing(false)
     } catch (error) {
       const cause = error.cause || error
@@ -197,19 +199,19 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
     }
   }
 
-  const handleReplyDelete = async () => {
+  const handleReplyDelete = async (replyId) => {
     if (deletingReply) return
-    setDeletingReply(true)
+    setDeletingReply(replyId)
     setActionError('')
     try {
-      const updated = await deleteReply({ id: message.id })
-      if (updated) onUpdated?.({ ...message, ...updated })
-      setConfirmingReplyDelete(false)
+      await deleteReply({ replyId })
+      onUpdated?.({ ...message, replies: replies.filter((r) => r.id !== replyId) })
+      setConfirmingReplyDelete(null)
     } catch (error) {
       reportActionError(error)
-      setConfirmingReplyDelete(false)
+      setConfirmingReplyDelete(null)
     } finally {
-      setDeletingReply(false)
+      setDeletingReply(null)
     }
   }
 
@@ -286,7 +288,70 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
         {message.content}
       </p>
 
-      {editing ? (
+      {replies.length > 0 && (
+        <div className="mt-4 space-y-2.5">
+          {replies.map((reply) => (
+            <div
+              key={reply.id}
+              className="rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]"
+            >
+              <p className="flex items-baseline justify-between gap-3 text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+                <span>Coco 的回复</span>
+                {reply.created_at && (
+                  <span
+                    className="font-mono text-[10.5px] font-normal tracking-normal text-indigo-400/80 dark:text-indigo-300/60"
+                    title={fullTime(reply.created_at)}
+                  >
+                    {timeAgo(reply.created_at)}
+                  </span>
+                )}
+              </p>
+              <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
+                {reply.content}
+              </p>
+              {isOwner &&
+                (confirmingReplyDelete === reply.id ? (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="text-zinc-500 dark:text-zinc-400">确定删除这条回复？</span>
+                    <button
+                      type="button"
+                      onClick={() => handleReplyDelete(reply.id)}
+                      disabled={deletingReply === reply.id}
+                      className="rounded-full bg-rose-500 px-3 py-1 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
+                    >
+                      {deletingReply === reply.id ? '删除中…' : '确认删除'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmingReplyDelete(null)
+                        setActionError('')
+                      }}
+                      disabled={deletingReply === reply.id}
+                      className="rounded-full px-2.5 py-1 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingReplyDelete(reply.id)
+                      setActionError('')
+                    }}
+                    className="mt-2 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
+                  >
+                    <IconTrash className="h-3 w-3" />
+                    删除回复
+                  </button>
+                ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {editing && (
         <form
           onSubmit={handleReplySubmit}
           noValidate
@@ -328,64 +393,11 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
                 disabled={saving}
                 className="rounded-full bg-ink px-4 py-1.5 text-[12.5px] font-medium text-white transition hover:shadow-md disabled:opacity-50 dark:bg-white dark:text-ink"
               >
-                {saving ? '保存中…' : '发送回复'}
+                {saving ? '发送中…' : '发送回复'}
               </button>
             </div>
           </div>
         </form>
-      ) : (
-        message.reply && (
-          <div className="mt-4 rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]">
-            <p className="flex items-baseline justify-between gap-3 text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
-              <span>Coco 的回复</span>
-              {message.replied_at && (
-                <span className="font-mono text-[10.5px] font-normal tracking-normal text-indigo-400/80 dark:text-indigo-300/60">
-                  {timeAgo(message.replied_at)}
-                </span>
-              )}
-            </p>
-            <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
-              {message.reply}
-            </p>
-            {isOwner &&
-              (confirmingReplyDelete ? (
-                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12px]">
-                  <span className="text-zinc-500 dark:text-zinc-400">确定删除这条回复？</span>
-                  <button
-                    type="button"
-                    onClick={handleReplyDelete}
-                    disabled={deletingReply}
-                    className="rounded-full bg-rose-500 px-3 py-1 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
-                  >
-                    {deletingReply ? '删除中…' : '确认删除'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmingReplyDelete(false)
-                      setActionError('')
-                    }}
-                    disabled={deletingReply}
-                    className="rounded-full px-2.5 py-1 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
-                  >
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmingReplyDelete(true)
-                    setActionError('')
-                  }}
-                  className="mt-2 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
-                >
-                  <IconTrash className="h-3 w-3" />
-                  删除回复
-                </button>
-              ))}
-          </div>
-        )
       )}
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -432,10 +444,10 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
                 {isOwner && (
                   <button
                     type="button"
-                    onClick={startEdit}
+                    onClick={startReply}
                     className="rounded-full border border-black/10 px-3 py-1.5 text-[12px] font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-500/[0.06] dark:border-white/15 dark:text-indigo-300 dark:hover:border-indigo-400/40"
                   >
-                    {message.reply ? '修改回复' : '回复'}
+                    {replies.length > 0 ? '再回复一条' : '回复'}
                   </button>
                 )}
                 {canDelete && (

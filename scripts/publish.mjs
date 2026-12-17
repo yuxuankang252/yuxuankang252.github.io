@@ -43,7 +43,7 @@ if (!staged) {
   // 3. 提交信息：优先用这次动过的文章标题（新增或修改都算）
   const changedPosts = lines
     .filter((l) => /^[AM]\s+src\/posts\/.+\.md$/.test(l))
-    .map((l) => l.split(/\s+/)[2])
+    .map((l) => l.split(/\s+/)[1])
 
   let message = 'chore: 更新站点内容'
   if (changedPosts.length) {

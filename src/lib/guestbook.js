@@ -142,6 +142,12 @@ export async function replyMessage({ id, reply }) {
   return data?.message || null
 }
 
+/* 删除回复：管理员清空某条留言的回复（服务端校验身份并签名） */
+export async function deleteReply({ id }) {
+  const data = await postWithSession('/guestbook/reply/delete', { id })
+  return data?.message || null
+}
+
 /* 删除留言：站长可删任意，普通用户只能删自己的（服务端校验） */
 export async function deleteMessage({ id }) {
   const data = await postWithSession('/guestbook/delete', { id })

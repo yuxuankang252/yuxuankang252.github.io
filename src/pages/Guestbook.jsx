@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconArrowUpRight, IconGithub, IconHeart, IconTrash } from '../components/Icons.jsx'
 import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl, OWNER_GITHUB_ID } from '../lib/auth.js'
-import { LIMITS, deleteMessage, describeError, fetchAdmins, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
+import { LIMITS, deleteMessage, deleteReply, describeError, fetchAdmins, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -37,19 +37,29 @@ function toneOf(name) {
   return TONES[hash % TONES.length]
 }
 
-/* 署名规则：站长显示「Coco」，管理员在原名前加「Coco」（如 Coco @mogumc），
-   普通用户显示 @GitHub 用户名。只影响展示，权限判断仍在服务端。 */
+/* 署名规则：站长显示「Coco」，其他人显示 @GitHub 用户名；
+   管理员账号会在署名旁额外显示「管理员」徽章。只影响展示，权限判断仍在服务端。 */
 const OWNER_LOGIN = 'yuxuankang252'
 
-function displayName(login, githubId, admins) {
-  if (!login) return ''
+function isSiteOwnerAccount(login, githubId) {
   const id = Number(githubId)
   const sameId = Number.isSafeInteger(id) && id > 0
-  if ((sameId && id === OWNER_GITHUB_ID) || login.toLowerCase() === OWNER_LOGIN) return 'Coco'
-  const isAdmin =
+  return (sameId && id === OWNER_GITHUB_ID) || String(login || '').toLowerCase() === OWNER_LOGIN
+}
+
+function isAdminAccount(login, githubId, admins) {
+  if (!login || isSiteOwnerAccount(login, githubId)) return false
+  const id = Number(githubId)
+  const sameId = Number.isSafeInteger(id) && id > 0
+  return (
     (sameId && admins.some((a) => a.id === id)) ||
-    admins.some((a) => a.login && a.login.toLowerCase() === login.toLowerCase())
-  return isAdmin ? `Coco @${login}` : `@${login}`
+    admins.some((a) => a.login && a.login.toLowerCase() === String(login).toLowerCase())
+  )
+}
+
+function displayName(login, githubId) {
+  if (!login) return ''
+  return isSiteOwnerAccount(login, githubId) ? 'Coco' : `@${login}`
 }
 
 function initialOf(login, label) {
@@ -79,7 +89,8 @@ function fullTime(iso) {
 function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDeleted }) {
   const nickname = message.nickname || '匿名'
   const githubLogin = message.github_login || ''
-  const shownName = displayName(githubLogin, message.github_id, admins || []) || nickname
+  const shownName = displayName(githubLogin, message.github_id) || nickname
+  const isAdminAuthor = isAdminAccount(githubLogin, message.github_id, admins || [])
 
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -89,6 +100,8 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
   const [liking, setLiking] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [confirmingReplyDelete, setConfirmingReplyDelete] = useState(false)
+  const [deletingReply, setDeletingReply] = useState(false)
   const [actionError, setActionError] = useState('')
 
   const myLogin = session?.login || ''
@@ -102,6 +115,7 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
     setReplyError('')
     setActionError('')
     setConfirmingDelete(false)
+    setConfirmingReplyDelete(false)
     setEditing(true)
   }
 
@@ -143,6 +157,22 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
       }
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleReplyDelete = async () => {
+    if (deletingReply) return
+    setDeletingReply(true)
+    setActionError('')
+    try {
+      const updated = await deleteReply({ id: message.id })
+      if (updated) onUpdated?.({ ...message, ...updated })
+      setConfirmingReplyDelete(false)
+    } catch (error) {
+      reportActionError(error)
+      setConfirmingReplyDelete(false)
+    } finally {
+      setDeletingReply(false)
     }
   }
 
@@ -197,6 +227,11 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
             <span className="truncate" title={githubLogin ? `@${githubLogin}` : nickname}>
               {shownName}
             </span>
+            {isAdminAuthor && (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10.5px] font-medium text-indigo-600 dark:text-indigo-300">
+                管理员
+              </span>
+            )}
             {githubLogin && (
               <a
                 href={`https://github.com/${encodeURIComponent(githubLogin)}`}
@@ -280,6 +315,43 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
             <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
               {message.reply}
             </p>
+            {isOwner &&
+              (confirmingReplyDelete ? (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[12px]">
+                  <span className="text-zinc-500 dark:text-zinc-400">确定删除这条回复？</span>
+                  <button
+                    type="button"
+                    onClick={handleReplyDelete}
+                    disabled={deletingReply}
+                    className="rounded-full bg-rose-500 px-3 py-1 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
+                  >
+                    {deletingReply ? '删除中…' : '确认删除'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingReplyDelete(false)
+                      setActionError('')
+                    }}
+                    disabled={deletingReply}
+                    className="rounded-full px-2.5 py-1 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingReplyDelete(true)
+                    setActionError('')
+                  }}
+                  className="mt-2 inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11.5px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
+                >
+                  <IconTrash className="h-3 w-3" />
+                  删除回复
+                </button>
+              ))}
           </div>
         )
       )}
@@ -602,7 +674,7 @@ export default function Guestbook() {
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-1.5 text-sm font-medium">
                     <span className="truncate" title={`@${session.login}`}>
-                      {displayName(session.login, session.sub, admins)}
+                      {displayName(session.login, session.sub)}
                     </span>
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
                       <IconGithub className="h-3 w-3" />

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconArrowUpRight, IconGithub, IconHeart, IconTrash } from '../components/Icons.jsx'
-import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl } from '../lib/auth.js'
-import { LIMITS, deleteMessage, describeError, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
+import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl, OWNER_GITHUB_ID } from '../lib/auth.js'
+import { LIMITS, deleteMessage, describeError, fetchAdminIds, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -368,6 +368,7 @@ export default function Guestbook() {
 
   const [session, setSession] = useState(() => getSession())
   const [authError, setAuthError] = useState('')
+  const [adminIds, setAdminIds] = useState([])
 
   const [content, setContent] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -405,6 +406,17 @@ export default function Guestbook() {
   useEffect(() => {
     load(0)
   }, [load])
+
+  /* 管理员名单：决定是否显示回复/删除按钮（权限校验在服务端） */
+  useEffect(() => {
+    let alive = true
+    fetchAdminIds().then((ids) => {
+      if (alive) setAdminIds(ids)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   /* 处理 GitHub 回调：把 ?gh_session= 存起来并清掉地址栏参数 */
   useEffect(() => {
@@ -481,7 +493,8 @@ export default function Guestbook() {
   }
 
   const canLoadMore = hasMore && !loading && !loadError
-  const owner = isOwnerSession(session)
+  const owner = isOwnerSession(session) || (!!session && adminIds.includes(Number(session.sub)))
+  const isSiteOwner = Number(session?.sub) === OWNER_GITHUB_ID
 
   const handleReplied = useCallback((updated) => {
     if (!updated?.id) return
@@ -568,12 +581,12 @@ export default function Guestbook() {
                     </span>
                     {owner && (
                       <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10.5px] font-medium text-indigo-600 dark:text-indigo-300">
-                        站长
+                        {isSiteOwner ? '站长' : '管理员'}
                       </span>
                     )}
                   </p>
                   <p className="mt-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">
-                    {owner ? '你是站长，可以回复每条留言' : '留言将以此 GitHub 账号署名'}
+                    {owner ? `你是${isSiteOwner ? '站长' : '管理员'}，可以回复和删除每条留言` : '留言将以此 GitHub 账号署名'}
                   </p>
                 </div>
                 <button

@@ -6,8 +6,8 @@
  *   2. /auth/github/start       跳到 GitHub OAuth 授权页
  *   3. /auth/github/callback    用 code 换 token、取 GitHub 用户、签发登录会话
  *   4. POST /guestbook/post     校验会话 → 用服务端密钥签名 → 写入留言表
- *   5. POST /guestbook/reply    仅站长会话可用 → 签名 → 更新留言的 reply 字段
- *   6. POST /guestbook/delete   站长可删任意留言，普通用户只能删自己的
+ *   5. POST /guestbook/reply    仅管理员会话可用 → 签名 → 更新留言的 reply 字段
+ *   6. POST /guestbook/delete   管理员可删任意留言，普通用户只能删自己的
  *   7. POST /guestbook/like     登录用户点赞 / 取消点赞（同账号切换）
  *
  * 安全边界：
@@ -30,8 +30,11 @@ const SESSION_TTL = 7 * 24 * 3600 // 登录状态 7 天
 const STATE_TTL = 600 // OAuth state 10 分钟
 const AUTH_CLOCK_SKEW = 300 // 留言签名时间戳允许 ±5 分钟
 
-/* 站长 GitHub 账号（只有他能回复留言；按不可变的数字 id 判断） */
+/* 站长 GitHub 账号（不可变的数字 id，永远拥有管理员权限，也是管理员表读不到时的兜底） */
 const OWNER_GITHUB_ID = 304209901
+/* 管理员名单存在数据库 guestbook_admins 表里，这里做 60 秒内存缓存，避免每次请求都查库 */
+const ADMIN_CACHE_TTL = 60_000
+let adminCache = { ids: null, at: 0 }
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -204,6 +207,44 @@ function publicRow(row) {
   }
 }
 
+/* 管理员名单：数据库 guestbook_admins 表 + 站长 id 兜底 */
+async function loadAdminIds() {
+  const now = Date.now()
+  if (adminCache.ids && now - adminCache.at < ADMIN_CACHE_TTL) return adminCache.ids
+
+  const fallback = new Set([OWNER_GITHUB_ID])
+  try {
+    const res = await fetch(`${UPSTREAM}/.cloud/database/rest/guestbook_admins?select=github_id`, {
+      headers: {
+        'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+        Accept: 'application/json',
+        Origin: APP_ORIGIN,
+      },
+    })
+    if (!res.ok) return adminCache.ids || fallback
+    const rows = await res.json()
+    const ids = new Set(fallback)
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const id = Number(row && row.github_id)
+        if (Number.isSafeInteger(id) && id > 0) ids.add(id)
+      }
+    }
+    adminCache = { ids, at: now }
+    return ids
+  } catch {
+    return adminCache.ids || fallback
+  }
+}
+
+async function isAdmin(githubId) {
+  const id = Number(githubId)
+  if (!Number.isSafeInteger(id) || id <= 0) return false
+  if (id === OWNER_GITHUB_ID) return true
+  const ids = await loadAdminIds()
+  return ids.has(id)
+}
+
 /* 调 PostgREST 的 RPC（数据库里校验 HMAC 的 SECURITY DEFINER 函数） */
 async function callRpc(fn, args) {
   let res
@@ -368,7 +409,7 @@ export default {
           sub: user.id,
           login: String(user.login),
           avatar: typeof user.avatar_url === 'string' ? user.avatar_url : '',
-          owner: Number(user.id) === OWNER_GITHUB_ID,
+          owner: await isAdmin(user.id),
           iat: nowSec(),
           exp: nowSec() + SESSION_TTL,
         })
@@ -483,7 +524,7 @@ export default {
       return json({ message: publicRow(row) }, 201, origin)
     }
 
-    /* ---------- 站长回复留言：必须是站长 GitHub 账号的会话 ---------- */
+    /* ---------- 管理员回复留言：必须是管理员 GitHub 账号的会话 ---------- */
     if (url.pathname === '/guestbook/reply') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
       if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
@@ -497,7 +538,7 @@ export default {
       if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) {
         return json({ error: 'guestbook_auth_required' }, 401, origin)
       }
-      if (Number(session.sub) !== OWNER_GITHUB_ID) {
+      if (!(await isAdmin(session.sub))) {
         return json({ error: 'guestbook_forbidden' }, 403, origin)
       }
 

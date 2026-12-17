@@ -48,6 +48,18 @@ export async function fetchMessages({ page = 0, pageSize = PAGE_SIZE } = {}) {
   return { rows: all.slice(0, pageSize), hasMore: all.length > pageSize }
 }
 
+/* 管理员 GitHub id 名单（公开可读，用来决定是否显示回复/删除按钮；
+   真正的权限校验在 Worker 与数据库函数里） */
+export async function fetchAdminIds() {
+  try {
+    const { data, error } = await getCloud().database.from('guestbook_admins').select('github_id')
+    if (error || !Array.isArray(data)) return []
+    return data.map((row) => Number(row.github_id)).filter((id) => Number.isSafeInteger(id) && id > 0)
+  } catch {
+    return []
+  }
+}
+
 /* 发留言必须带 GitHub 登录会话：Worker 验签后才会代签写入数据库 */
 export async function postMessage({ content }) {
   const session = getSession()

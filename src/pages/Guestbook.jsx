@@ -143,6 +143,8 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
   const [actionError, setActionError] = useState('')
 
   const myLogin = session?.login || ''
+  const myIsSiteOwner = isSiteOwnerAccount(myLogin, session?.sub)
+  const myIsAdmin = isAdminAccount(myLogin, session?.sub, admins || [])
   const likedBy = Array.isArray(message.liked_by) ? message.liked_by : []
   const liked = !!myLogin && likedBy.includes(myLogin)
   const isAuthor = !!myLogin && !!githubLogin && githubLogin.toLowerCase() === myLogin.toLowerCase()
@@ -290,13 +292,25 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
 
       {replies.length > 0 && (
         <div className="mt-4 space-y-2.5">
-          {replies.map((reply) => (
+          {replies.map((reply) => {
+            const replyLogin = reply.author_login || ''
+            const replyIsOwner = !replyLogin || isSiteOwnerAccount(replyLogin, reply.author_id)
+            const replyIsAdmin = !replyIsOwner && isAdminAccount(replyLogin, reply.author_id, admins || [])
+            const replyName = replyIsOwner ? 'Coco' : displayName(replyLogin, reply.author_id)
+            return (
             <div
               key={reply.id}
               className="rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]"
             >
               <p className="flex items-baseline justify-between gap-3 text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
-                <span>Coco 的回复</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate">{replyName} 的回复</span>
+                  {replyIsAdmin && (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium tracking-normal text-indigo-600 dark:bg-indigo-400/15 dark:text-indigo-300">
+                      管理员
+                    </span>
+                  )}
+                </span>
                 {reply.created_at && (
                   <span
                     className="font-mono text-[10.5px] font-normal tracking-normal text-indigo-400/80 dark:text-indigo-300/60"
@@ -347,7 +361,8 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
                   </button>
                 ))}
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -359,7 +374,7 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
         >
           <label className="block">
             <span className="flex items-baseline justify-between text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
-              以 Coco 身份回复
+              以 {myIsSiteOwner ? 'Coco' : myIsAdmin ? `@${myLogin}（管理员）` : `@${myLogin}`} 身份回复
               <span className="font-mono text-[10.5px] font-normal tracking-normal text-zinc-400 dark:text-zinc-500">
                 {draft.length}/{LIMITS.reply}
               </span>

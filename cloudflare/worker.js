@@ -7,6 +7,8 @@
  *   3. /auth/github/callback    用 code 换 token、取 GitHub 用户、签发登录会话
  *   4. POST /guestbook/post     校验会话 → 用服务端密钥签名 → 写入留言表
  *   5. POST /guestbook/reply    仅站长会话可用 → 签名 → 更新留言的 reply 字段
+ *   6. POST /guestbook/delete   站长可删任意留言，普通用户只能删自己的
+ *   7. POST /guestbook/like     登录用户点赞 / 取消点赞（同账号切换）
  *
  * 安全边界：
  *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
@@ -198,7 +200,42 @@ function publicRow(row) {
     replied_at: row.replied_at ?? null,
     created_at: row.created_at,
     github_login: row.github_login || null,
+    liked_by: Array.isArray(row.liked_by) ? row.liked_by : [],
   }
+}
+
+/* 调 PostgREST 的 RPC（数据库里校验 HMAC 的 SECURITY DEFINER 函数） */
+async function callRpc(fn, args) {
+  let res
+  try {
+    res = await fetch(`${UPSTREAM}/.cloud/database/rest/rpc/${fn}`, {
+      method: 'POST',
+      headers: {
+        'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+        'content-type': 'application/json',
+        Accept: 'application/json',
+        Origin: APP_ORIGIN,
+      },
+      body: JSON.stringify(args),
+    })
+  } catch {
+    return { ok: false, status: 502, data: null, raw: '', unreachable: true }
+  }
+  const text = await res.text()
+  let data = null
+  try {
+    data = JSON.parse(text)
+  } catch {
+    /* 上游偶尔回空 body */
+  }
+  return { ok: res.ok, status: res.status, data, raw: text, unreachable: false }
+}
+
+function rpcErrorCode(raw, candidates) {
+  for (const candidate of candidates) {
+    if (raw.includes(candidate)) return candidate
+  }
+  return 'guestbook_failed'
 }
 
 export default {
@@ -524,6 +561,119 @@ export default {
       const row = Array.isArray(data) ? data[0] : data
       if (!row || !row.id) return json({ error: 'guestbook_not_found' }, 404, origin)
       return json({ message: publicRow(row) }, 200, origin)
+    }
+
+    /* ---------- 删除留言：站长可删任意，普通用户只能删自己的 ---------- */
+    if (url.pathname === '/guestbook/delete') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'guestbook_unavailable' }, 503, origin)
+      }
+
+      const auth = request.headers.get('Authorization') || ''
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      const session = await verifyToken(env.SESSION_SECRET, token)
+      if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+      const login = String(session.login)
+      const githubId = Number(session.sub)
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login) || !Number.isSafeInteger(githubId) || githubId <= 0) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+      const targetId = Number(body && body.id)
+      if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+        return json({ error: 'guestbook_not_found' }, 400, origin)
+      }
+
+      const ts = nowSec()
+      const payload = ['delete', String(targetId), String(githubId), login, String(ts)].join('\n')
+      const sig = await hmacHex(env.GUESTBOOK_SIGN_SECRET, payload)
+
+      const rpc = await callRpc('guestbook_delete_message', {
+        target_id: targetId,
+        actor_id: githubId,
+        actor_login: login,
+        ts,
+        sig,
+      })
+      if (rpc.unreachable) return json({ error: 'guestbook_unreachable' }, 502, origin)
+      if (!rpc.ok) {
+        const code = rpcErrorCode(rpc.raw, ['guestbook_auth_required', 'guestbook_forbidden', 'guestbook_not_found'])
+        const status = code === 'guestbook_forbidden' ? 403 : code === 'guestbook_not_found' ? 404 : code === 'guestbook_auth_required' ? 401 : 502
+        return json({ error: code }, status, origin)
+      }
+      return json({ id: targetId, deleted: true }, 200, origin)
+    }
+
+    /* ---------- 点赞 / 取消点赞：需 GitHub 登录，同账号幂等切换 ---------- */
+    if (url.pathname === '/guestbook/like') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'guestbook_unavailable' }, 503, origin)
+      }
+
+      const auth = request.headers.get('Authorization') || ''
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      const session = await verifyToken(env.SESSION_SECRET, token)
+      if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+      const login = String(session.login)
+      const githubId = Number(session.sub)
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login) || !Number.isSafeInteger(githubId) || githubId <= 0) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+      const targetId = Number(body && body.id)
+      if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+        return json({ error: 'guestbook_not_found' }, 400, origin)
+      }
+
+      const ts = nowSec()
+      const payload = ['like', String(targetId), String(githubId), login, String(ts)].join('\n')
+      const sig = await hmacHex(env.GUESTBOOK_SIGN_SECRET, payload)
+
+      const rpc = await callRpc('guestbook_toggle_like', {
+        target_id: targetId,
+        actor_id: githubId,
+        actor_login: login,
+        ts,
+        sig,
+      })
+      if (rpc.unreachable) return json({ error: 'guestbook_unreachable' }, 502, origin)
+      if (!rpc.ok) {
+        const code = rpcErrorCode(rpc.raw, ['guestbook_auth_required', 'guestbook_not_found'])
+        const status = code === 'guestbook_not_found' ? 404 : code === 'guestbook_auth_required' ? 401 : 502
+        return json({ error: code }, status, origin)
+      }
+      const result = rpc.data && typeof rpc.data === 'object' ? rpc.data : {}
+      return json(
+        {
+          message: {
+            id: targetId,
+            liked: result.liked === true,
+            liked_by: Array.isArray(result.liked_by) ? result.liked_by : [],
+          },
+        },
+        200,
+        origin,
+      )
     }
 
     /* ---------- 数据库只读代理 ---------- */

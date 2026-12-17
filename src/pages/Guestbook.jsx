@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconArrowRight, IconArrowUpRight, IconGithub } from '../components/Icons.jsx'
+import { IconArrowRight, IconArrowUpRight, IconGithub, IconHeart, IconTrash } from '../components/Icons.jsx'
 import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl } from '../lib/auth.js'
-import { LIMITS, describeError, fetchMessages, postMessage, replyMessage } from '../lib/guestbook.js'
+import { LIMITS, deleteMessage, describeError, fetchMessages, postMessage, replyMessage, toggleLike } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -56,7 +56,7 @@ function fullTime(iso) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-function MessageCard({ message, index, isOwner, onUpdated }) {
+function MessageCard({ message, index, isOwner, session, onUpdated, onDeleted }) {
   const nickname = message.nickname || '匿名'
   const githubLogin = message.github_login || ''
 
@@ -65,15 +65,38 @@ function MessageCard({ message, index, isOwner, onUpdated }) {
   const [saving, setSaving] = useState(false)
   const [replyError, setReplyError] = useState('')
 
+  const [liking, setLiking] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [actionError, setActionError] = useState('')
+
+  const myLogin = session?.login || ''
+  const likedBy = Array.isArray(message.liked_by) ? message.liked_by : []
+  const liked = !!myLogin && likedBy.includes(myLogin)
+  const isAuthor = !!myLogin && !!githubLogin && githubLogin.toLowerCase() === myLogin.toLowerCase()
+  const canDelete = isOwner || isAuthor
+
   const startEdit = () => {
     setDraft(message.reply || '')
     setReplyError('')
+    setActionError('')
+    setConfirmingDelete(false)
     setEditing(true)
   }
 
   const cancelEdit = () => {
     setEditing(false)
     setReplyError('')
+  }
+
+  const reportActionError = (error) => {
+    const cause = error.cause || error
+    const raw = `${cause.code || ''} ${cause.message || ''}`
+    if (raw.includes('guestbook_auth_required')) {
+      setActionError('登录已失效，请刷新页面重新用 GitHub 登录。')
+    } else {
+      setActionError(describeError(cause))
+    }
   }
 
   const handleReplySubmit = async (event) => {
@@ -101,6 +124,40 @@ function MessageCard({ message, index, isOwner, onUpdated }) {
       setSaving(false)
     }
   }
+
+  const handleLike = async () => {
+    if (!session || liking) return
+    setLiking(true)
+    setActionError('')
+    try {
+      const result = await toggleLike({ id: message.id })
+      if (result) onUpdated?.({ ...message, liked_by: result.liked_by })
+    } catch (error) {
+      reportActionError(error)
+    } finally {
+      setLiking(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (deleting) return
+    setDeleting(true)
+    setActionError('')
+    try {
+      await deleteMessage({ id: message.id })
+      onDeleted?.(message.id)
+    } catch (error) {
+      reportActionError(error)
+      setDeleting(false)
+      setConfirmingDelete(false)
+    }
+  }
+
+  const likeClass = liked
+    ? 'border-rose-400/50 bg-rose-500/10 text-rose-500 dark:border-rose-400/30 dark:text-rose-300'
+    : session
+      ? 'border-black/10 text-zinc-500 hover:border-rose-300 hover:text-rose-500 dark:border-white/12 dark:text-zinc-400 dark:hover:border-rose-400/40 dark:hover:text-rose-300'
+      : 'border-black/10 text-zinc-400 opacity-60 dark:border-white/10 dark:text-zinc-500'
 
   return (
     <article
@@ -133,15 +190,6 @@ function MessageCard({ message, index, isOwner, onUpdated }) {
             {timeAgo(message.created_at)}
           </p>
         </div>
-        {isOwner && !editing && (
-          <button
-            type="button"
-            onClick={startEdit}
-            className="shrink-0 rounded-full border border-black/10 px-3 py-1.5 text-[12px] font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-500/[0.06] dark:border-white/15 dark:text-indigo-300 dark:hover:border-indigo-400/40"
-          >
-            {message.reply ? '修改回复' : '回复'}
-          </button>
-        )}
       </div>
 
       <p className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[1.85] text-zinc-700 dark:text-zinc-300">
@@ -211,6 +259,80 @@ function MessageCard({ message, index, isOwner, onUpdated }) {
             </p>
           </div>
         )
+      )}
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <button
+          type="button"
+          onClick={handleLike}
+          disabled={!session || liking}
+          aria-pressed={liked}
+          aria-label={liked ? '取消点赞' : '点赞'}
+          title={session ? (liked ? '取消点赞' : '点赞') : '用 GitHub 登录后可点赞'}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition ${likeClass}`}
+        >
+          <IconHeart className={`h-3.5 w-3.5 ${liking ? 'animate-pulse' : ''}`} filled={liked} />
+          <span>{likedBy.length > 0 ? likedBy.length : '赞'}</span>
+        </button>
+
+        {!editing &&
+          (confirmingDelete ? (
+            <div className="flex items-center gap-2 text-[12px]">
+              <span className="text-zinc-500 dark:text-zinc-400">确定删除这条留言？</span>
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={deleting}
+                className="rounded-full bg-rose-500 px-3 py-1.5 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
+              >
+                {deleting ? '删除中…' : '确认删除'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingDelete(false)
+                  setActionError('')
+                }}
+                disabled={deleting}
+                className="rounded-full px-2.5 py-1.5 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            (isOwner || canDelete) && (
+              <div className="flex items-center gap-1.5">
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={startEdit}
+                    className="rounded-full border border-black/10 px-3 py-1.5 text-[12px] font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-500/[0.06] dark:border-white/15 dark:text-indigo-300 dark:hover:border-indigo-400/40"
+                  >
+                    {message.reply ? '修改回复' : '回复'}
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingDelete(true)
+                      setActionError('')
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
+                  >
+                    <IconTrash className="h-3.5 w-3.5" />
+                    删除
+                  </button>
+                )}
+              </div>
+            )
+          ))}
+      </div>
+
+      {actionError && (
+        <p role="alert" className="mt-2 text-[12px] text-rose-500">
+          {actionError}
+        </p>
       )}
     </article>
   )
@@ -364,6 +486,10 @@ export default function Guestbook() {
   const handleReplied = useCallback((updated) => {
     if (!updated?.id) return
     setRows((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)))
+  }, [])
+
+  const handleDeleted = useCallback((id) => {
+    setRows((prev) => prev.filter((row) => row.id !== id))
   }, [])
 
   return (
@@ -526,7 +652,15 @@ export default function Guestbook() {
           ) : (
             <div className="space-y-4">
               {rows.map((message, index) => (
-                <MessageCard key={message.id} message={message} index={index} isOwner={owner} onUpdated={handleReplied} />
+                <MessageCard
+                  key={message.id}
+                  message={message}
+                  index={index}
+                  isOwner={owner}
+                  session={session}
+                  onUpdated={handleReplied}
+                  onDeleted={handleDeleted}
+                />
               ))}
             </div>
           )}

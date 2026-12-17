@@ -100,6 +100,23 @@ export function IconClose({ className = 'h-[18px] w-[18px]' }) {
   )
 }
 
+export function IconHeart({ className = 'h-4 w-4', filled = false }) {
+  return (
+    <svg {...stroke} fill={filled ? 'currentColor' : 'none'} className={className}>
+      <path d="M12 20.3 4.7 13a4.9 4.9 0 0 1 0-6.9 4.9 4.9 0 0 1 6.9 0l.4.4.4-.4a4.9 4.9 0 0 1 6.9 0 4.9 4.9 0 0 1 0 6.9z" />
+    </svg>
+  )
+}
+
+export function IconTrash({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <path d="M4 7h16M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
+  )
+}
+
 export function IconGithub({ className = 'h-[18px] w-[18px]' }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>

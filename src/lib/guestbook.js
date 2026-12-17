@@ -2,7 +2,7 @@ import { AUTH_BASE, getSession } from './auth.js'
 import { getCloud } from './cloud.js'
 
 const TABLE = 'guestbook_messages'
-const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login'
+const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_login, liked_by'
 
 /* 与服务端 CHECK 约束保持一致，前端只做提前提示 */
 export const LIMITS = {
@@ -18,7 +18,7 @@ export function describeError(error) {
   const raw = `${error.message || ''} ${error.details || ''} ${error.code || ''}`
 
   if (raw.includes('guestbook_auth_required')) return '登录已失效，请重新用 GitHub 登录。'
-  if (raw.includes('guestbook_forbidden')) return '只有站长可以回复留言。'
+  if (raw.includes('guestbook_forbidden')) return '没有权限执行这个操作。'
   if (raw.includes('guestbook_not_found')) return '这条留言已经不存在了，刷新看看。'
   if (raw.includes('guestbook_bad_content') || raw.includes('guestbook_bad_length')) return '留言内容不能为空，且最多 500 个字。'
   if (raw.includes('guestbook_rate_limited')) return '10 分钟内最多发 3 条，先歇一会儿吧。'
@@ -85,8 +85,8 @@ export async function postMessage({ content }) {
   return data?.message || null
 }
 
-/* 站长回复留言：同样走 Worker，服务端会校验站长身份并签名 */
-export async function replyMessage({ id, reply }) {
+/* 带 GitHub 会话调 Worker 的写接口：reply / delete / like 共用 */
+async function postWithSession(path, payload) {
   const session = getSession()
   if (!session?.token) {
     throw Object.assign(new Error('login required'), {
@@ -96,13 +96,13 @@ export async function replyMessage({ id, reply }) {
 
   let res
   try {
-    res = await fetch(`${AUTH_BASE}/guestbook/reply`, {
+    res = await fetch(`${AUTH_BASE}${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         Authorization: `Bearer ${session.token}`,
       },
-      body: JSON.stringify({ id, reply: reply.trim() }),
+      body: JSON.stringify(payload),
     })
   } catch {
     throw Object.assign(new Error('network error'), { cause: { code: 'network', message: 'fetch failed' } })
@@ -119,5 +119,23 @@ export async function replyMessage({ id, reply }) {
     const code = data?.error || `http_${res.status}`
     throw Object.assign(new Error(code), { cause: { code, message: code } })
   }
+  return data
+}
+
+/* 站长回复留言：同样走 Worker，服务端会校验站长身份并签名 */
+export async function replyMessage({ id, reply }) {
+  const data = await postWithSession('/guestbook/reply', { id, reply: reply.trim() })
+  return data?.message || null
+}
+
+/* 删除留言：站长可删任意，普通用户只能删自己的（服务端校验） */
+export async function deleteMessage({ id }) {
+  const data = await postWithSession('/guestbook/delete', { id })
+  return data?.deleted === true
+}
+
+/* 点赞 / 取消点赞：返回 { id, liked, liked_by } */
+export async function toggleLike({ id }) {
+  const data = await postWithSession('/guestbook/like', { id })
   return data?.message || null
 }

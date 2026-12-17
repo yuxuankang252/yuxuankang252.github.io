@@ -6,7 +6,15 @@ import { publicConfig } from './cloud.js'
    → 这里把 token 存 localStorage 并把查询参数从地址栏清掉。 */
 const STORAGE_KEY = 'coco:guestbook:session'
 
+/* 站长 GitHub 账号的数字 id（与 Worker 里 OWNER_GITHUB_ID 保持一致） */
+export const OWNER_GITHUB_ID = 304209901
+
 export const AUTH_BASE = import.meta.env.VITE_AUTH_BASE || publicConfig.authEndpoint
+
+/* 当前会话是不是站长本人（老会话没有 owner 字段，用 id 兜底） */
+export function isOwnerSession(session) {
+  return !!session && (session.owner === true || Number(session.sub) === OWNER_GITHUB_ID)
+}
 
 function decodeTokenPayload(token) {
   try {
@@ -86,6 +94,7 @@ export function consumeAuthRedirect() {
         sub: payload.sub,
         login: payload.login,
         avatar: payload.avatar || '',
+        owner: payload.owner === true,
         exp: payload.exp,
       }
       writeStored(session)

@@ -6,6 +6,7 @@
  *   2. /auth/github/start       跳到 GitHub OAuth 授权页
  *   3. /auth/github/callback    用 code 换 token、取 GitHub 用户、签发登录会话
  *   4. POST /guestbook/post     校验会话 → 用服务端密钥签名 → 写入留言表
+ *   5. POST /guestbook/reply    仅站长会话可用 → 签名 → 更新留言的 reply 字段
  *
  * 安全边界：
  *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
@@ -26,6 +27,9 @@ const DEFAULT_RETURN = 'https://yuxuankang.cv/#/guestbook'
 const SESSION_TTL = 7 * 24 * 3600 // 登录状态 7 天
 const STATE_TTL = 600 // OAuth state 10 分钟
 const AUTH_CLOCK_SKEW = 300 // 留言签名时间戳允许 ±5 分钟
+
+/* 站长 GitHub 账号（只有他能回复留言；按不可变的数字 id 判断） */
+const OWNER_GITHUB_ID = 304209901
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -327,6 +331,7 @@ export default {
           sub: user.id,
           login: String(user.login),
           avatar: typeof user.avatar_url === 'string' ? user.avatar_url : '',
+          owner: Number(user.id) === OWNER_GITHUB_ID,
           iat: nowSec(),
           exp: nowSec() + SESSION_TTL,
         })
@@ -439,6 +444,86 @@ export default {
 
       const row = Array.isArray(data) ? data[0] : data
       return json({ message: publicRow(row) }, 201, origin)
+    }
+
+    /* ---------- 站长回复留言：必须是站长 GitHub 账号的会话 ---------- */
+    if (url.pathname === '/guestbook/reply') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'guestbook_unavailable' }, 503, origin)
+      }
+
+      const auth = request.headers.get('Authorization') || ''
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+      const session = await verifyToken(env.SESSION_SECRET, token)
+      if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) {
+        return json({ error: 'guestbook_auth_required' }, 401, origin)
+      }
+      if (Number(session.sub) !== OWNER_GITHUB_ID) {
+        return json({ error: 'guestbook_forbidden' }, 403, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+      const targetId = Number(body && body.id)
+      if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+        return json({ error: 'guestbook_not_found' }, 400, origin)
+      }
+      const replyText = typeof body.reply === 'string' ? body.reply.trim() : ''
+      if (!replyText || replyText.length > 500) {
+        return json({ error: 'guestbook_bad_content' }, 400, origin)
+      }
+
+      const ts = nowSec()
+      const payload = [String(targetId), replyText, String(ts)].join('\n')
+      const sig = await hmacHex(env.GUESTBOOK_SIGN_SECRET, payload)
+
+      let upstream
+      try {
+        upstream = await fetch(`${UPSTREAM}/.cloud/database/rest/guestbook_messages?id=eq.${targetId}`, {
+          method: 'PATCH',
+          headers: {
+            'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+            'content-type': 'application/json',
+            Accept: 'application/json',
+            Prefer: 'return=representation',
+            Origin: APP_ORIGIN,
+          },
+          body: JSON.stringify({ reply: replyText, auth_ts: ts, auth_sig: sig }),
+        })
+      } catch (err) {
+        return json({ error: 'guestbook_unreachable' }, 502, origin)
+      }
+
+      const text = await upstream.text()
+      let data = null
+      try {
+        data = JSON.parse(text)
+      } catch {
+        /* 上游偶尔回空 body */
+      }
+
+      if (!upstream.ok) {
+        const raw = `${data && data.message ? data.message : ''} ${data && data.details ? data.details : ''} ${text}`
+        let code = 'guestbook_failed'
+        for (const candidate of ['guestbook_auth_required', 'guestbook_bad_content', 'guestbook_busy']) {
+          if (raw.includes(candidate)) {
+            code = candidate
+            break
+          }
+        }
+        const status = upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502
+        return json({ error: code }, status, origin)
+      }
+
+      const row = Array.isArray(data) ? data[0] : data
+      if (!row || !row.id) return json({ error: 'guestbook_not_found' }, 404, origin)
+      return json({ message: publicRow(row) }, 200, origin)
     }
 
     /* ---------- 数据库只读代理 ---------- */

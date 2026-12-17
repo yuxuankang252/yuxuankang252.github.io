@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconArrowUpRight, IconGithub } from '../components/Icons.jsx'
-import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, loginUrl } from '../lib/auth.js'
-import { LIMITS, describeError, fetchMessages, postMessage } from '../lib/guestbook.js'
+import { authErrorMessage, clearSession, consumeAuthRedirect, getSession, isOwnerSession, loginUrl } from '../lib/auth.js'
+import { LIMITS, describeError, fetchMessages, postMessage, replyMessage } from '../lib/guestbook.js'
 
 const LAST_KEY = 'coco:guestbook:last'
 const COOLDOWN_MS = 20_000
@@ -56,9 +56,52 @@ function fullTime(iso) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-function MessageCard({ message, index }) {
+function MessageCard({ message, index, isOwner, onUpdated }) {
   const nickname = message.nickname || '匿名'
   const githubLogin = message.github_login || ''
+
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [replyError, setReplyError] = useState('')
+
+  const startEdit = () => {
+    setDraft(message.reply || '')
+    setReplyError('')
+    setEditing(true)
+  }
+
+  const cancelEdit = () => {
+    setEditing(false)
+    setReplyError('')
+  }
+
+  const handleReplySubmit = async (event) => {
+    event.preventDefault()
+    if (saving) return
+    const text = draft.trim()
+    if (!text) return setReplyError('回复内容不能为空。')
+    if (text.length > LIMITS.reply) return setReplyError(`回复最多 ${LIMITS.reply} 个字。`)
+
+    setSaving(true)
+    setReplyError('')
+    try {
+      const updated = await replyMessage({ id: message.id, reply: text })
+      if (updated) onUpdated?.({ ...message, ...updated })
+      setEditing(false)
+    } catch (error) {
+      const cause = error.cause || error
+      const raw = `${cause.code || ''} ${cause.message || ''}`
+      if (raw.includes('guestbook_auth_required')) {
+        setReplyError('登录已失效，请刷新页面重新用 GitHub 登录。')
+      } else {
+        setReplyError(describeError(cause))
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <article
       className="gb-item rounded-2xl border border-black/8 bg-white/70 p-5 backdrop-blur transition duration-300 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-soft sm:p-6 dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/20"
@@ -90,21 +133,84 @@ function MessageCard({ message, index }) {
             {timeAgo(message.created_at)}
           </p>
         </div>
+        {isOwner && !editing && (
+          <button
+            type="button"
+            onClick={startEdit}
+            className="shrink-0 rounded-full border border-black/10 px-3 py-1.5 text-[12px] font-medium text-indigo-600 transition hover:border-indigo-300 hover:bg-indigo-500/[0.06] dark:border-white/15 dark:text-indigo-300 dark:hover:border-indigo-400/40"
+          >
+            {message.reply ? '修改回复' : '回复'}
+          </button>
+        )}
       </div>
 
       <p className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[1.85] text-zinc-700 dark:text-zinc-300">
         {message.content}
       </p>
 
-      {message.reply && (
-        <div className="mt-4 rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]">
-          <p className="text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
-            Coco 的回复
-          </p>
-          <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
-            {message.reply}
-          </p>
-        </div>
+      {editing ? (
+        <form
+          onSubmit={handleReplySubmit}
+          noValidate
+          className="mt-4 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.05] p-3.5 dark:border-indigo-400/25 dark:bg-indigo-400/[0.06]"
+        >
+          <label className="block">
+            <span className="flex items-baseline justify-between text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+              以 Coco 身份回复
+              <span className="font-mono text-[10.5px] font-normal tracking-normal text-zinc-400 dark:text-zinc-500">
+                {draft.length}/{LIMITS.reply}
+              </span>
+            </span>
+            <textarea
+              name="reply"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={3}
+              maxLength={LIMITS.reply}
+              autoFocus
+              placeholder="写点回复……"
+              className="mt-1.5 w-full resize-y rounded-lg border border-black/10 bg-white/85 px-3 py-2.5 text-[14.5px] leading-[1.75] outline-none transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-white/12 dark:bg-white/[0.05] dark:placeholder:text-zinc-500"
+            />
+          </label>
+          <div className="mt-2.5 flex items-center justify-between gap-3">
+            <p aria-live="polite" className={`min-h-[1.1rem] text-[12px] ${replyError ? 'text-rose-500' : 'text-zinc-400 dark:text-zinc-500'}`}>
+              {replyError}
+            </p>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={cancelEdit}
+                disabled={saving}
+                className="rounded-full px-3 py-1.5 text-[12.5px] text-zinc-500 transition hover:bg-black/5 hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-full bg-ink px-4 py-1.5 text-[12.5px] font-medium text-white transition hover:shadow-md disabled:opacity-50 dark:bg-white dark:text-ink"
+              >
+                {saving ? '保存中…' : '发送回复'}
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        message.reply && (
+          <div className="mt-4 rounded-xl border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-400/[0.08]">
+            <p className="flex items-baseline justify-between gap-3 text-[11px] font-semibold tracking-[0.12em] text-indigo-500 dark:text-indigo-300">
+              <span>Coco 的回复</span>
+              {message.replied_at && (
+                <span className="font-mono text-[10.5px] font-normal tracking-normal text-indigo-400/80 dark:text-indigo-300/60">
+                  {timeAgo(message.replied_at)}
+                </span>
+              )}
+            </p>
+            <p className="mt-1.5 whitespace-pre-wrap break-words text-[14.5px] leading-[1.8] text-zinc-700 dark:text-zinc-300">
+              {message.reply}
+            </p>
+          </div>
+        )
       )}
     </article>
   )
@@ -253,6 +359,12 @@ export default function Guestbook() {
   }
 
   const canLoadMore = hasMore && !loading && !loadError
+  const owner = isOwnerSession(session)
+
+  const handleReplied = useCallback((updated) => {
+    if (!updated?.id) return
+    setRows((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)))
+  }, [])
 
   return (
     <main className="relative px-5 pb-24 pt-28 sm:px-8 sm:pt-36">
@@ -328,8 +440,15 @@ export default function Guestbook() {
                       <IconGithub className="h-3 w-3" />
                       已登录
                     </span>
+                    {owner && (
+                      <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10.5px] font-medium text-indigo-600 dark:text-indigo-300">
+                        站长
+                      </span>
+                    )}
                   </p>
-                  <p className="mt-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">留言将以此 GitHub 账号署名</p>
+                  <p className="mt-0.5 text-[11.5px] text-zinc-400 dark:text-zinc-500">
+                    {owner ? '你是站长，可以回复每条留言' : '留言将以此 GitHub 账号署名'}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -407,7 +526,7 @@ export default function Guestbook() {
           ) : (
             <div className="space-y-4">
               {rows.map((message, index) => (
-                <MessageCard key={message.id} message={message} index={index} />
+                <MessageCard key={message.id} message={message} index={index} isOwner={owner} onUpdated={handleReplied} />
               ))}
             </div>
           )}

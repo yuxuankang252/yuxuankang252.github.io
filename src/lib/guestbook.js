@@ -7,6 +7,7 @@ const COLUMNS = 'id, nickname, content, reply, replied_at, created_at, github_lo
 /* 与服务端 CHECK 约束保持一致，前端只做提前提示 */
 export const LIMITS = {
   content: 500,
+  reply: 500,
 }
 
 export const PAGE_SIZE = 8
@@ -17,6 +18,8 @@ export function describeError(error) {
   const raw = `${error.message || ''} ${error.details || ''} ${error.code || ''}`
 
   if (raw.includes('guestbook_auth_required')) return '登录已失效，请重新用 GitHub 登录。'
+  if (raw.includes('guestbook_forbidden')) return '只有站长可以回复留言。'
+  if (raw.includes('guestbook_not_found')) return '这条留言已经不存在了，刷新看看。'
   if (raw.includes('guestbook_bad_content') || raw.includes('guestbook_bad_length')) return '留言内容不能为空，且最多 500 个字。'
   if (raw.includes('guestbook_rate_limited')) return '10 分钟内最多发 3 条，先歇一会儿吧。'
   if (raw.includes('guestbook_duplicate')) return '这条留言刚刚已经发过了，别重复提交～'
@@ -63,6 +66,43 @@ export async function postMessage({ content }) {
         Authorization: `Bearer ${session.token}`,
       },
       body: JSON.stringify({ content: content.trim() }),
+    })
+  } catch {
+    throw Object.assign(new Error('network error'), { cause: { code: 'network', message: 'fetch failed' } })
+  }
+
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    /* 非 JSON 响应，按状态码兜底 */
+  }
+
+  if (!res.ok) {
+    const code = data?.error || `http_${res.status}`
+    throw Object.assign(new Error(code), { cause: { code, message: code } })
+  }
+  return data?.message || null
+}
+
+/* 站长回复留言：同样走 Worker，服务端会校验站长身份并签名 */
+export async function replyMessage({ id, reply }) {
+  const session = getSession()
+  if (!session?.token) {
+    throw Object.assign(new Error('login required'), {
+      cause: { code: 'guestbook_auth_required', message: 'guestbook_auth_required' },
+    })
+  }
+
+  let res
+  try {
+    res = await fetch(`${AUTH_BASE}/guestbook/reply`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ id, reply: reply.trim() }),
     })
   } catch {
     throw Object.assign(new Error('network error'), { cause: { code: 'network', message: 'fetch failed' } })

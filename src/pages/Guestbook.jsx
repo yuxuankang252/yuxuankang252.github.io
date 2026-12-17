@@ -67,6 +67,43 @@ function initialOf(login, label) {
   return (label || '?').slice(0, 1).toUpperCase()
 }
 
+/* GitHub 头像地址：优先按数字 id 拼（用户名改名也不失效），退而用用户名 */
+function avatarUrl(githubId, login) {
+  const id = Number(githubId)
+  if (Number.isSafeInteger(id) && id > 0) return `https://avatars.githubusercontent.com/u/${id}?v=4&s=96`
+  if (login) return `https://github.com/${encodeURIComponent(login)}.png?size=96`
+  return ''
+}
+
+/* 头像：有 GitHub 头像就显示真实头像，加载失败或没有 GitHub 归属时退回首字母渐变圆 */
+function Avatar({ src, githubId, login, label, className = '' }) {
+  const url = src || avatarUrl(githubId, login)
+  const [failed, setFailed] = useState(false)
+
+  if (!url || failed) {
+    return (
+      <span
+        aria-hidden="true"
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br text-[13px] font-semibold text-white ${toneOf(login || label || '?')} ${className}`}
+      >
+        {initialOf(login, label)}
+      </span>
+    )
+  }
+
+  return (
+    <img
+      src={url}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`h-9 w-9 shrink-0 rounded-full bg-zinc-200 object-cover ring-1 ring-black/5 dark:bg-zinc-700 dark:ring-white/10 ${className}`}
+    />
+  )
+}
+
 function timeAgo(iso) {
   const then = new Date(iso).getTime()
   if (Number.isNaN(then)) return ''
@@ -216,12 +253,7 @@ function MessageCard({ message, index, isOwner, session, admins, onUpdated, onDe
       style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
     >
       <div className="flex items-center gap-3">
-        <span
-          aria-hidden="true"
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br text-[13px] font-semibold text-white ${toneOf(githubLogin || nickname)}`}
-        >
-          {initialOf(githubLogin, nickname)}
-        </span>
+        <Avatar githubId={message.github_id} login={githubLogin} label={nickname} />
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5 text-sm font-medium">
             <span className="truncate" title={githubLogin ? `@${githubLogin}` : nickname}>
@@ -656,21 +688,7 @@ export default function Guestbook() {
           >
             <div className="flex flex-col gap-4">
               <div className="flex items-center gap-3 rounded-2xl border border-black/8 bg-black/[0.025] px-3.5 py-3 dark:border-white/10 dark:bg-white/[0.03]">
-                {session.avatar ? (
-                  <img
-                    src={session.avatar}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="h-9 w-9 shrink-0 rounded-full bg-zinc-200 object-cover dark:bg-zinc-700"
-                  />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-ink text-[13px] font-semibold text-white dark:bg-white dark:text-ink"
-                  >
-                    {session.login.slice(0, 1).toUpperCase()}
-                  </span>
-                )}
+                <Avatar src={session.avatar} githubId={session.sub} login={session.login} label={session.login} />
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-1.5 text-sm font-medium">
                     <span className="truncate" title={`@${session.login}`}>

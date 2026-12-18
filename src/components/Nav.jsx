@@ -58,6 +58,17 @@ export default function Nav({ current = 'home' }) {
             博客
           </a>
           <a
+            href="#/share"
+            aria-current={current === 'share' ? 'page' : undefined}
+            className={`nav-link rounded-lg px-3 py-2 text-sm transition ${
+              current === 'share'
+                ? 'font-medium text-ink dark:text-white'
+                : 'text-zinc-600 hover:bg-black/5 hover:text-ink dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white'
+            }`}
+          >
+            分享
+          </a>
+          <a
             href="#/guestbook"
             aria-current={current === 'guestbook' ? 'page' : undefined}
             className={`nav-link rounded-lg px-3 py-2 text-sm transition ${
@@ -124,6 +135,13 @@ export default function Nav({ current = 'home' }) {
               className="block rounded-xl px-3 py-3 text-sm text-zinc-700 transition hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/10"
             >
               博客
+            </a>
+            <a
+              href="#/share"
+              onClick={() => setOpen(false)}
+              className="block rounded-xl px-3 py-3 text-sm text-zinc-700 transition hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/10"
+            >
+              分享
             </a>
             <a
               href="#/guestbook"

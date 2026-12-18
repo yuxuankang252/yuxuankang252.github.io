@@ -16,6 +16,11 @@ export function isOwnerSession(session) {
   return !!session && (session.owner === true || Number(session.sub) === OWNER_GITHUB_ID)
 }
 
+/* 只认站长本人（不含管理员），用于站长专属功能 */
+export function isSiteOwnerSession(session) {
+  return !!session && Number(session.sub) === OWNER_GITHUB_ID
+}
+
 function decodeTokenPayload(token) {
   try {
     const part = String(token).split('.')[0]
@@ -65,8 +70,8 @@ export function clearSession() {
   }
 }
 
-export function loginUrl() {
-  const returnTo = `${window.location.origin}${window.location.pathname}#/guestbook`
+export function loginUrl(returnHash = '#/guestbook') {
+  const returnTo = `${window.location.origin}${window.location.pathname}${returnHash}`
   return `${AUTH_BASE}/auth/github/start?return=${encodeURIComponent(returnTo)}`
 }
 

@@ -4,6 +4,7 @@ import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
 import Blog from './pages/Blog.jsx'
 import Guestbook from './pages/Guestbook.jsx'
+import Share from './pages/Share.jsx'
 import { findPost } from './lib/posts.js'
 
 /* 单页 hash 路由。首页和博客在同一个 HTML 里切换，
@@ -19,6 +20,7 @@ import { findPost } from './lib/posts.js'
      #/tag/机器学习         按标签筛选
      #/post/<slug>         单篇正文
      #/guestbook           留言板
+     #/share               分享栏
 */
 export function parseHash() {
   const hash = window.location.hash || ''
@@ -34,6 +36,9 @@ export function parseHash() {
   if (kind === 'guestbook') {
     return { view: 'guestbook', slug: '', tag: '', hash }
   }
+  if (kind === 'share') {
+    return { view: 'share', slug: '', tag: '', hash }
+  }
   return { view: 'list', slug: '', tag: '', hash }
 }
 
@@ -43,6 +48,8 @@ const BLOG_TITLE = '博客 · Coco'
 const BLOG_DESC = 'Coco 的博客 —— 数据科学、机器学习实验记录与前端笔记。'
 const GUESTBOOK_TITLE = '留言板 · Coco'
 const GUESTBOOK_DESC = '给 Coco 留言 —— 用 GitHub 登录后留下你的话。'
+const SHARE_TITLE = '分享 · Coco'
+const SHARE_DESC = 'Coco 的分享栏 —— 一些照片、截图和随手记。'
 
 function setMeta(name, content) {
   let meta = document.querySelector(`meta[name="${name}"]`)
@@ -64,7 +71,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
 
-  const isBlog = route.view !== 'home'
+  const isBlog = route.view === 'list' || route.view === 'post'
   const post = route.view === 'post' ? findPost(route.slug) : null
 
   /* 标题与描述：首页 / 列表 / 正文各自不同，分享出去的预览才对 */
@@ -75,6 +82,9 @@ export default function App() {
     } else if (route.view === 'guestbook') {
       document.title = GUESTBOOK_TITLE
       setMeta('description', GUESTBOOK_DESC)
+    } else if (route.view === 'share') {
+      document.title = SHARE_TITLE
+      setMeta('description', SHARE_DESC)
     } else if (route.view === 'list') {
       document.title = BLOG_TITLE
       setMeta('description', BLOG_DESC)
@@ -108,12 +118,30 @@ export default function App() {
 
   return (
     <>
-      <Nav current={route.view === 'guestbook' ? 'guestbook' : isBlog ? 'blog' : 'home'} />
+      <Nav
+        current={
+          route.view === 'guestbook'
+            ? 'guestbook'
+            : route.view === 'share'
+              ? 'share'
+              : isBlog
+                ? 'blog'
+                : 'home'
+        }
+      />
       {/* 视图转场：换 key 才会重放进场动画。
           首页↔列表↔正文↔留言板 都算换视图；列表里换标签不算（不重放，交给列表自己错峰）。
           导航和页脚留在外面，所以切页时它们不跟着动画，不会整屏闪。 */}
       <div key={route.view === 'post' ? `post:${route.slug}` : route.view} className="view-anim">
-        {route.view === 'guestbook' ? <Guestbook /> : isBlog ? <Blog route={route} post={post} /> : <Home />}
+        {route.view === 'share' ? (
+          <Share />
+        ) : route.view === 'guestbook' ? (
+          <Guestbook />
+        ) : isBlog ? (
+          <Blog route={route} post={post} />
+        ) : (
+          <Home />
+        )}
       </div>
       <Footer />
     </>

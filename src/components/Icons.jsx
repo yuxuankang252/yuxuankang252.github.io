@@ -117,6 +117,33 @@ export function IconTrash({ className = 'h-4 w-4' }) {
   )
 }
 
+export function IconPlus({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} strokeWidth={2} className={className}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  )
+}
+
+export function IconImage({ className = 'h-5 w-5' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <circle cx="8.5" cy="10" r="1.5" />
+      <path d="m21 16-5.2-4.6a1.5 1.5 0 0 0-2 0L7 18" />
+    </svg>
+  )
+}
+
+export function IconLock({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2.5" />
+      <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" />
+    </svg>
+  )
+}
+
 export function IconGithub({ className = 'h-[18px] w-[18px]' }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>

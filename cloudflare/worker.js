@@ -10,6 +10,9 @@
  *   6. POST /guestbook/reply/delete  仅管理员会话可用 → 签名 → 按回复 id 删除某一条回复
  *   7. POST /guestbook/delete   管理员可删任意留言，普通用户只能删自己的
  *   8. POST /guestbook/like     登录用户点赞 / 取消点赞（同账号切换）
+ *   9. POST /share/create       仅站长会话可用 → 签名 → 新建图文分享（1~4 张图片 + 说明）
+ *  10. POST /share/delete       仅站长会话可用 → 签名 → 删除一条分享（图片级联删除）
+ *  11. GET  /share/image/:id    按图片 id 返回二进制图片（公开只读，带长缓存）
  *
  * 安全边界：
  *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
@@ -133,6 +136,53 @@ async function hmacHex(secret, data) {
   let out = ''
   for (let i = 0; i < bytes.length; i += 1) out += bytes[i].toString(16).padStart(2, '0')
   return out
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text))
+  const bytes = new Uint8Array(digest)
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) out += bytes[i].toString(16).padStart(2, '0')
+  return out
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+/* 按文件头识别图片类型，避免把任意内容当图片返回给浏览器 */
+function sniffImageMime(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return 'image/png'
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return 'image/webp'
+  return ''
+}
+
+async function readSession(request, env) {
+  const auth = request.headers.get('Authorization') || ''
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+  const session = await verifyToken(env.SESSION_SECRET, token)
+  if (!session || session.typ === 'oauth_state' || !session.login || !session.sub) return null
+  return session
+}
+
+function shareRpcStatus(code) {
+  if (code === 'share_auth_required') return 401
+  if (code === 'share_forbidden') return 403
+  if (code === 'share_not_found') return 404
+  if (code === 'share_bad_content') return 400
+  return 502
 }
 
 async function hmacB64url(secret, data) {
@@ -282,7 +332,7 @@ function rpcErrorCode(raw, candidates) {
 }
 
 export default {
-  async fetch(request, env = {}) {
+  async fetch(request, env = {}, ctx = null) {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin') || ''
     const originAllowed = !origin || isAllowedOrigin(origin)
@@ -785,6 +835,324 @@ export default {
         200,
         origin,
       )
+    }
+
+    /* ---------- 分享栏：站长发布图文分享（仅站长会话） ---------- */
+    if (url.pathname === '/share/create') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'share_unavailable' }, 503, origin)
+      }
+
+      const session = await readSession(request, env)
+      if (!session) return json({ error: 'share_auth_required' }, 401, origin)
+      const login = String(session.login)
+      const githubId = Number(session.sub)
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login) || !Number.isSafeInteger(githubId) || githubId <= 0) {
+        return json({ error: 'share_auth_required' }, 401, origin)
+      }
+      if (githubId !== OWNER_GITHUB_ID) {
+        return json({ error: 'share_forbidden' }, 403, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'share_bad_content' }, 400, origin)
+      }
+      const caption = typeof body?.caption === 'string' ? body.caption.trim() : ''
+      if (caption.length > 500) return json({ error: 'share_bad_content' }, 400, origin)
+      const rawImages = Array.isArray(body?.images) ? body.images : []
+      if (rawImages.length < 1 || rawImages.length > 4) {
+        return json({ error: 'share_bad_content' }, 400, origin)
+      }
+
+      const images = []
+      for (const item of rawImages) {
+        if (!item || typeof item.data !== 'string') {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        const data = item.data.trim()
+        if (data.length < 100 || data.length > 1_600_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        const width = Number(item.width)
+        const height = Number(item.height)
+        if (
+          !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+          width < 1 || height < 1 || width > 20000 || height > 20000
+        ) {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        let bytes
+        try {
+          bytes = base64ToBytes(data)
+        } catch {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        if (bytes.length < 64 || bytes.length > 1_200_000) {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        const sniffed = sniffImageMime(bytes)
+        const mime = typeof item.mime === 'string' ? item.mime.trim().toLowerCase() : sniffed
+        if (!sniffed || mime !== sniffed) {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        images.push({ data, mime, width, height })
+      }
+
+      const ts = nowSec()
+      const postSig = await hmacHex(
+        env.GUESTBOOK_SIGN_SECRET,
+        ['share_post', caption, String(githubId), login, String(ts)].join('\n'),
+      )
+      const postRpc = await callRpc('share_create_post', {
+        caption,
+        actor_id: githubId,
+        actor_login: login,
+        ts,
+        sig: postSig,
+      })
+      if (postRpc.unreachable) return json({ error: 'share_unreachable' }, 502, origin)
+      if (!postRpc.ok) {
+        const code = rpcErrorCode(postRpc.raw, ['share_auth_required', 'share_forbidden', 'share_bad_content'])
+        return json({ error: code }, shareRpcStatus(code), origin)
+      }
+      const post = postRpc.data && typeof postRpc.data === 'object' ? postRpc.data : null
+      if (!post || !post.id) return json({ error: 'share_failed' }, 502, origin)
+      const postId = Number(post.id)
+
+      const saved = []
+      for (let i = 0; i < images.length; i += 1) {
+        const img = images[i]
+        const imgTs = nowSec()
+        const hash = await sha256Hex(img.data)
+        const imgSig = await hmacHex(
+          env.GUESTBOOK_SIGN_SECRET,
+          [
+            'share_image',
+            String(postId),
+            hash,
+            img.mime,
+            String(img.width),
+            String(img.height),
+            String(i),
+            String(githubId),
+            login,
+            String(imgTs),
+          ].join('\n'),
+        )
+        const rpc = await callRpc('share_add_image', {
+          post_id: postId,
+          data: img.data,
+          mime: img.mime,
+          width: img.width,
+          height: img.height,
+          sort_order: i,
+          actor_id: githubId,
+          actor_login: login,
+          ts: imgTs,
+          sig: imgSig,
+        })
+        if (rpc.unreachable || !rpc.ok || !rpc.data || !rpc.data.id) {
+          // 任意一张失败就删掉刚建的分享，避免留下空壳
+          const rbTs = nowSec()
+          const rbSig = await hmacHex(
+            env.GUESTBOOK_SIGN_SECRET,
+            ['share_delete', String(postId), String(githubId), login, String(rbTs)].join('\n'),
+          )
+          await callRpc('share_delete', {
+            post_id: postId,
+            actor_id: githubId,
+            actor_login: login,
+            ts: rbTs,
+            sig: rbSig,
+          })
+          if (rpc.unreachable) return json({ error: 'share_unreachable' }, 502, origin)
+          const code = rpcErrorCode(rpc.raw, ['share_auth_required', 'share_forbidden', 'share_bad_content', 'share_not_found'])
+          return json({ error: code }, shareRpcStatus(code), origin)
+        }
+        saved.push({
+          id: Number(rpc.data.id),
+          post_id: postId,
+          width: img.width,
+          height: img.height,
+          sort_order: i,
+        })
+      }
+
+      return json(
+        {
+          share: {
+            id: postId,
+            caption: typeof post.caption === 'string' ? post.caption : caption,
+            author_id: post.author_id ?? githubId,
+            author_login: post.author_login ?? login,
+            created_at: post.created_at,
+            images: saved,
+          },
+        },
+        201,
+        origin,
+      )
+    }
+
+    /* ---------- 删除分享：仅站长 ---------- */
+    if (url.pathname === '/share/delete') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'share_unavailable' }, 503, origin)
+      }
+
+      const session = await readSession(request, env)
+      if (!session) return json({ error: 'share_auth_required' }, 401, origin)
+      const login = String(session.login)
+      const githubId = Number(session.sub)
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login) || !Number.isSafeInteger(githubId) || githubId <= 0) {
+        return json({ error: 'share_auth_required' }, 401, origin)
+      }
+      if (githubId !== OWNER_GITHUB_ID) {
+        return json({ error: 'share_forbidden' }, 403, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'share_bad_content' }, 400, origin)
+      }
+      const targetId = Number(body?.id)
+      if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+        return json({ error: 'share_not_found' }, 400, origin)
+      }
+
+      const ts = nowSec()
+      const sig = await hmacHex(
+        env.GUESTBOOK_SIGN_SECRET,
+        ['share_delete', String(targetId), String(githubId), login, String(ts)].join('\n'),
+      )
+
+      // 先记下这条分享包含的图片 id，删除成功后清掉图片的缓存
+      let imageIds = []
+      try {
+        const imgRes = await fetch(`${UPSTREAM}/.cloud/database/rest/share_images?post_id=eq.${targetId}&select=id`, {
+          headers: {
+            'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+            Accept: 'application/json',
+            Origin: APP_ORIGIN,
+          },
+        })
+        if (imgRes.ok) {
+          const rows = await imgRes.json()
+          if (Array.isArray(rows)) {
+            imageIds = rows.map((row) => Number(row && row.id)).filter((id) => Number.isSafeInteger(id) && id > 0)
+          }
+        }
+      } catch {
+        /* 拿不到图片列表也不影响删除 */
+      }
+
+      const rpc = await callRpc('share_delete', {
+        post_id: targetId,
+        actor_id: githubId,
+        actor_login: login,
+        ts,
+        sig,
+      })
+      if (rpc.unreachable) return json({ error: 'share_unreachable' }, 502, origin)
+      if (!rpc.ok) {
+        const code = rpcErrorCode(rpc.raw, ['share_auth_required', 'share_forbidden', 'share_not_found'])
+        return json({ error: code }, shareRpcStatus(code), origin)
+      }
+
+      try {
+        const cache = caches.default
+        await Promise.all(
+          imageIds.map((imgId) => cache.delete(new Request(`${url.origin}/share/image/${imgId}`, { method: 'GET' }))),
+        )
+      } catch {
+        /* 缓存清理失败不影响删除结果 */
+      }
+
+      return json({ id: targetId, deleted: true }, 200, origin)
+    }
+
+    /* ---------- 分享图片：公开只读，按 id 返回二进制并长缓存 ---------- */
+    const shareImageMatch = /^\/share\/image\/(\d+)$/.exec(url.pathname)
+    if (shareImageMatch && request.method === 'GET') {
+      const id = Number(shareImageMatch[1])
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return json({ error: 'share_not_found' }, 404, origin)
+      }
+
+      const cacheKey = new Request(`${url.origin}/share/image/${id}`, { method: 'GET' })
+      let cache = null
+      try {
+        cache = caches.default
+      } catch {
+        cache = null
+      }
+      if (cache) {
+        try {
+          const hit = await cache.match(cacheKey)
+          if (hit) return hit
+        } catch {
+          /* 缓存不可用时直接回源 */
+        }
+      }
+
+      let upstream
+      try {
+        upstream = await fetch(`${UPSTREAM}/.cloud/database/rest/share_images?id=eq.${id}&select=image_data,mime`, {
+          headers: {
+            'x-wb-webapp-access-key': PUBLISHABLE_KEY,
+            Accept: 'application/json',
+            Origin: APP_ORIGIN,
+          },
+        })
+      } catch {
+        return json({ error: 'share_unreachable' }, 502, origin)
+      }
+      if (!upstream.ok) return json({ error: 'share_unavailable' }, 502, origin)
+
+      let rows = null
+      try {
+        rows = await upstream.json()
+      } catch {
+        /* ignore */
+      }
+      const row = Array.isArray(rows) ? rows[0] : null
+      if (!row || typeof row.image_data !== 'string') {
+        return json({ error: 'share_not_found' }, 404, origin)
+      }
+      let bytes
+      try {
+        bytes = base64ToBytes(row.image_data)
+      } catch {
+        return json({ error: 'share_failed' }, 502, origin)
+      }
+
+      const response = new Response(bytes, {
+        status: 200,
+        headers: {
+          'content-type': row.mime || 'image/jpeg',
+          'content-length': String(bytes.length),
+          'cache-control': 'public, max-age=86400',
+          'x-content-type-options': 'nosniff',
+          'access-control-allow-origin': '*',
+        },
+      })
+      if (cache && ctx && typeof ctx.waitUntil === 'function') {
+        try {
+          ctx.waitUntil(cache.put(cacheKey, response.clone()))
+        } catch {
+          /* ignore */
+        }
+      }
+      return response
     }
 
     /* ---------- 数据库只读代理 ---------- */

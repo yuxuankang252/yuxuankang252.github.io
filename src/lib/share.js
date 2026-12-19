@@ -17,6 +17,10 @@ export function shareImageUrl(imageId) {
   return `${AUTH_BASE}/share/image/${imageId}`
 }
 
+export function shareThumbUrl(imageId) {
+  return `${AUTH_BASE}/share/thumb/${imageId}`
+}
+
 export function describeShareError(error) {
   if (!error) return '出了点问题，稍后再试。'
   const raw = `${error.message || ''} ${error.details || ''} ${error.code || ''}`
@@ -27,6 +31,7 @@ export function describeShareError(error) {
   if (raw.includes('share_forbidden')) return '只有站长账号可以发布或删除分享。'
   if (raw.includes('share_not_found')) return '这条分享已经不存在了，刷新看看。'
   if (raw.includes('share_bad_content')) return '内容不符合要求：最多 4 张图片，每张不超过约 1MB，说明最多 500 字。'
+  if (raw.includes('share_bad_thumb')) return '图片缩略图生成失败，换一张图片再试试。'
   if (raw.includes('share_unavailable') || raw.includes('share_unreachable')) return '分享栏暂时不可用，请稍后再试。'
   if (error.code === 'PGRST301' || /fetch|network|Failed/i.test(raw)) return '网络好像断了，检查一下网络再试。'
   return '操作失败，请稍后再试。'
@@ -66,6 +71,7 @@ export async function fetchShares({ page = 0, pageSize = SHARE_PAGE_SIZE } = {})
             height: row.height,
             sort_order: row.sort_order,
             url: shareImageUrl(row.id),
+            thumbUrl: shareThumbUrl(row.id),
           })
         }
       }
@@ -123,6 +129,7 @@ export async function createShare({ caption, images }) {
     caption: caption.trim(),
     images: images.map((img) => ({
       data: img.base64,
+      thumb: img.thumbBase64,
       mime: img.mime,
       width: img.width,
       height: img.height,

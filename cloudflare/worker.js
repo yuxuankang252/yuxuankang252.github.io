@@ -12,7 +12,8 @@
  *   8. POST /guestbook/like     登录用户点赞 / 取消点赞（同账号切换）
  *   9. POST /share/create       仅站长会话可用 → 签名 → 新建图文分享（1~4 张图片 + 说明）
  *  10. POST /share/delete       仅站长会话可用 → 签名 → 删除一条分享（图片级联删除）
- *  11. GET  /share/image/:id    按图片 id 返回二进制图片（公开只读，带长缓存）
+ *  11. GET  /share/image/:id    按图片 id 返回原图二进制（公开只读，带一年缓存）
+ *  12. GET  /share/thumb/:id    按图片 id 返回小缩略图（列表用，公开只读，带一年缓存）
  *
  * 安全边界：
  *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
@@ -900,7 +901,24 @@ export default {
         if (!sniffed || mime !== sniffed) {
           return json({ error: 'share_bad_content' }, 400, origin)
         }
-        images.push({ data, mime, width, height })
+        // 缩略图：前端生成的 JPEG 小图，必填，列表页只加载它
+        if (typeof item.thumb !== 'string') {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        const thumb = item.thumb.trim()
+        if (thumb.length < 100 || thumb.length > 400_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(thumb)) {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        let thumbBytes
+        try {
+          thumbBytes = base64ToBytes(thumb)
+        } catch {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        if (thumbBytes.length < 64 || thumbBytes.length > 290_000 || sniffImageMime(thumbBytes) !== 'image/jpeg') {
+          return json({ error: 'share_bad_content' }, 400, origin)
+        }
+        images.push({ data, thumb, mime, width, height })
       }
 
       const ts = nowSec()
@@ -929,12 +947,14 @@ export default {
         const img = images[i]
         const imgTs = nowSec()
         const hash = await sha256Hex(img.data)
+        const thumbHash = await sha256Hex(img.thumb)
         const imgSig = await hmacHex(
           env.GUESTBOOK_SIGN_SECRET,
           [
             'share_image',
             String(postId),
             hash,
+            thumbHash,
             img.mime,
             String(img.width),
             String(img.height),
@@ -947,6 +967,7 @@ export default {
         const rpc = await callRpc('share_add_image', {
           post_id: postId,
           data: img.data,
+          thumb: img.thumb,
           mime: img.mime,
           width: img.width,
           height: img.height,
@@ -1071,7 +1092,10 @@ export default {
       try {
         const cache = caches.default
         await Promise.all(
-          imageIds.map((imgId) => cache.delete(new Request(`${url.origin}/share/image/${imgId}`, { method: 'GET' }))),
+          imageIds.flatMap((imgId) => [
+            cache.delete(new Request(`${url.origin}/share/image/${imgId}`, { method: 'GET' })),
+            cache.delete(new Request(`${url.origin}/share/thumb/${imgId}`, { method: 'GET' })),
+          ]),
         )
       } catch {
         /* 缓存清理失败不影响删除结果 */
@@ -1080,15 +1104,16 @@ export default {
       return json({ id: targetId, deleted: true }, 200, origin)
     }
 
-    /* ---------- 分享图片：公开只读，按 id 返回二进制并长缓存 ---------- */
-    const shareImageMatch = /^\/share\/image\/(\d+)$/.exec(url.pathname)
-    if (shareImageMatch && request.method === 'GET') {
-      const id = Number(shareImageMatch[1])
+    /* ---------- 分享图片 / 缩略图：公开只读，按 id 返回二进制并长缓存 ---------- */
+    const shareMediaMatch = /^\/share\/(image|thumb)\/(\d+)$/.exec(url.pathname)
+    if (shareMediaMatch && request.method === 'GET') {
+      const kind = shareMediaMatch[1]
+      const id = Number(shareMediaMatch[2])
       if (!Number.isSafeInteger(id) || id <= 0) {
         return json({ error: 'share_not_found' }, 404, origin)
       }
 
-      const cacheKey = new Request(`${url.origin}/share/image/${id}`, { method: 'GET' })
+      const cacheKey = new Request(`${url.origin}/share/${kind}/${id}`, { method: 'GET' })
       let cache = null
       try {
         cache = caches.default
@@ -1104,9 +1129,10 @@ export default {
         }
       }
 
+      const fields = kind === 'thumb' ? 'thumb_data,image_data,mime' : 'image_data,mime'
       let upstream
       try {
-        upstream = await fetch(`${UPSTREAM}/.cloud/database/rest/share_images?id=eq.${id}&select=image_data,mime`, {
+        upstream = await fetch(`${UPSTREAM}/.cloud/database/rest/share_images?id=eq.${id}&select=${fields}`, {
           headers: {
             'x-wb-webapp-access-key': PUBLISHABLE_KEY,
             Accept: 'application/json',
@@ -1125,12 +1151,22 @@ export default {
         /* ignore */
       }
       const row = Array.isArray(rows) ? rows[0] : null
-      if (!row || typeof row.image_data !== 'string') {
+      // 缩略图缺失时（旧数据）退回原图，保证仍能显示
+      let payload = null
+      let mime = 'image/jpeg'
+      if (row && kind === 'thumb' && typeof row.thumb_data === 'string' && row.thumb_data) {
+        payload = row.thumb_data
+        mime = 'image/jpeg'
+      } else if (row && typeof row.image_data === 'string') {
+        payload = row.image_data
+        mime = row.mime || 'image/jpeg'
+      }
+      if (!payload) {
         return json({ error: 'share_not_found' }, 404, origin)
       }
       let bytes
       try {
-        bytes = base64ToBytes(row.image_data)
+        bytes = base64ToBytes(payload)
       } catch {
         return json({ error: 'share_failed' }, 502, origin)
       }
@@ -1138,9 +1174,10 @@ export default {
       const response = new Response(bytes, {
         status: 200,
         headers: {
-          'content-type': row.mime || 'image/jpeg',
+          'content-type': mime,
           'content-length': String(bytes.length),
-          'cache-control': 'public, max-age=86400',
+          // 图片内容一旦写入就不再变化（id 唯一），可让浏览器和 CDN 长期缓存；删除时会清边缘缓存
+          'cache-control': 'public, max-age=31536000, immutable',
           'x-content-type-options': 'nosniff',
           'access-control-allow-origin': '*',
         },

@@ -8,6 +8,7 @@ import {
   describeShareError,
   fetchShares,
   shareImageUrl,
+  shareThumbUrl,
 } from '../lib/share.js'
 
 const ACCEPT_TYPES = ['image/jpeg', 'image/png', 'image/webp']
@@ -49,7 +50,37 @@ function blobToDataUrl(blob) {
   })
 }
 
-/* 把用户选的原图缩到最长边 1600px、转成 JPEG 并压到 600KB 左右，再交给 Worker */
+/* 把一张图按最长边上限缩绘到 canvas 并导出成 JPEG，超过体积上限就继续缩/降质 */
+async function encodeJpeg(img, startSide, startQuality, maxBytes, minSide) {
+  let side = startSide
+  let quality = startQuality
+  let blob = null
+  let width = 0
+  let height = 0
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight))
+    width = Math.max(1, Math.round(img.naturalWidth * scale))
+    height = Math.max(1, Math.round(img.naturalHeight * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('当前浏览器不支持图片处理')
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, width, height)
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(img, 0, 0, width, height)
+    blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
+    if (!blob) throw new Error('图片转换失败')
+    if (blob.size <= maxBytes) break
+    if (attempt >= 2) side = Math.max(minSide, Math.round(side * 0.8))
+    quality = Math.max(0.5, quality - 0.08)
+  }
+  return { blob, width, height }
+}
+
+/* 选图后同时生成两份：原图（最长边 1600、压到 600KB 内，看大图用）和小缩略图（640、约 30~80KB，列表用） */
 async function prepareImage(file) {
   if (!ACCEPT_TYPES.includes(file.type)) {
     throw new Error('仅支持 JPG、PNG、WebP 图片')
@@ -61,46 +92,26 @@ async function prepareImage(file) {
   const srcUrl = URL.createObjectURL(file)
   try {
     const img = await loadImage(srcUrl)
-    let maxSide = 1600
-    let quality = 0.85
-    let blob = null
-    let width = 0
-    let height = 0
-
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight))
-      width = Math.max(1, Math.round(img.naturalWidth * scale))
-      height = Math.max(1, Math.round(img.naturalHeight * scale))
-
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('当前浏览器不支持图片处理')
-      ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, width, height)
-      ctx.drawImage(img, 0, 0, width, height)
-
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
-      if (!blob) throw new Error('图片转换失败')
-      if (blob.size <= 600 * 1024) break
-      if (attempt >= 2) maxSide = Math.max(640, Math.round(maxSide * 0.8))
-      quality = Math.max(0.55, quality - 0.08)
-    }
-
-    if (!blob || blob.size > 1_100_000) {
+    const full = await encodeJpeg(img, 1600, 0.85, 600 * 1024, 640)
+    if (full.blob.size > 1_100_000) {
       throw new Error('图片压缩后仍然太大，换一张小一点的吧')
     }
-    const dataUrl = await blobToDataUrl(blob)
+    const dataUrl = await blobToDataUrl(full.blob)
     const base64 = dataUrl.split(',')[1] || ''
     if (!base64) throw new Error('图片转换失败')
+
+    const small = await encodeJpeg(img, 640, 0.8, 150 * 1024, 360)
+    const thumbDataUrl = await blobToDataUrl(small.blob)
+    const thumbBase64 = thumbDataUrl.split(',')[1] || ''
+    if (!thumbBase64) throw new Error('图片缩略图生成失败')
 
     return {
       key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       base64,
+      thumbBase64,
       mime: 'image/jpeg',
-      width,
-      height,
+      width: full.width,
+      height: full.height,
       preview: dataUrl,
     }
   } finally {
@@ -135,7 +146,66 @@ function Avatar({ githubId, login, size = 'h-8 w-8' }) {
   )
 }
 
-function ShareCard({ share, index, isOwner, onDeleted, onOpenImage }) {
+function ShareImages({ images, onOpen }) {
+  if (!images || images.length === 0) return null
+
+  if (images.length === 1) {
+    const img = images[0]
+    const w = Number(img.width) || 1
+    const h = Number(img.height) || 1
+    // 朋友圈式：单图按原比例缩到最长边 220px，不再铺满整行
+    const scale = Math.min(220 / w, 220 / h)
+    const dw = Math.max(48, Math.round(w * scale))
+    const dh = Math.max(48, Math.round(h * scale))
+    return (
+      <div className="mt-2">
+        <button
+          type="button"
+          onClick={() => onOpen?.(images, 0)}
+          aria-label="查看大图"
+          style={{ width: dw, height: dh }}
+          className="group relative block overflow-hidden rounded-md bg-black/[0.04] dark:bg-white/[0.06]"
+        >
+          <img
+            src={img.thumbUrl || img.url}
+            alt=""
+            width={dw}
+            height={dh}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-cover transition duration-300 group-hover:brightness-95"
+          />
+        </button>
+      </div>
+    )
+  }
+
+  // 2/4 张两列、3 张三列；整体最宽 300px，接近手机朋友圈的九宫格比例
+  const cols = images.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+  return (
+    <div className={`mt-2 grid max-w-[300px] ${cols} gap-1.5`}>
+      {images.map((img, i) => (
+        <button
+          key={img.id}
+          type="button"
+          onClick={() => onOpen?.(images, i)}
+          aria-label="查看大图"
+          className="group relative block aspect-square overflow-hidden rounded-md bg-black/[0.04] dark:bg-white/[0.06]"
+        >
+          <img
+            src={img.thumbUrl || img.url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-cover transition duration-300 group-hover:brightness-95"
+          />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function ShareCard({ share, isOwner, onDeleted, onOpenImage }) {
   const images = Array.isArray(share.images) ? share.images : []
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -156,98 +226,68 @@ function ShareCard({ share, index, isOwner, onDeleted, onOpenImage }) {
     }
   }
 
-  const single = images.length === 1
-
   return (
-    <article
-      className="gb-item rounded-3xl border border-black/8 bg-white/70 p-4 shadow-soft backdrop-blur transition duration-300 hover:-translate-y-0.5 hover:border-black/15 hover:shadow-lg sm:p-5 dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-white/20"
-      style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
-    >
-      <div className="flex items-center gap-2.5">
-        <Avatar githubId={share.author_id} login={share.author_login} />
+    <article className="gb-item px-4 py-4 sm:px-5 sm:py-5">
+      <div className="flex gap-3">
+        <Avatar githubId={share.author_id} login={share.author_login} size="h-10 w-10" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">Coco</p>
-          <p className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500" title={fullTime(share.created_at)}>
-            {timeAgo(share.created_at)}
-          </p>
+          <p className="text-[15px] font-semibold leading-5 text-[#576b95] dark:text-indigo-300">Coco</p>
+          {share.caption && (
+            <p className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-[1.75] text-zinc-800 dark:text-zinc-200">
+              {share.caption}
+            </p>
+          )}
+
+          <ShareImages images={images} onOpen={onOpenImage} />
+
+          <div className="mt-2.5 flex min-h-[22px] flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500" title={fullTime(share.created_at)}>
+              {timeAgo(share.created_at)}
+            </span>
+            {isOwner &&
+              (confirmingDelete ? (
+                <span className="flex items-center gap-1.5 text-[12px]">
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={deleting}
+                    className="rounded-full bg-rose-500 px-3 py-1 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
+                  >
+                    {deleting ? '删除中…' : '确认删除'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingDelete(false)
+                      setActionError('')
+                    }}
+                    disabled={deleting}
+                    className="rounded-full px-2.5 py-1 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
+                  >
+                    取消
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingDelete(true)
+                    setActionError('')
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[12px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
+                >
+                  <IconTrash className="h-3.5 w-3.5" />
+                  删除
+                </button>
+              ))}
+            {actionError && (
+              <p role="alert" className="text-[12px] text-rose-500">
+                {actionError}
+              </p>
+            )}
+          </div>
         </div>
-        {isOwner &&
-          (confirmingDelete ? (
-            <div className="flex items-center gap-1.5 text-[12px]">
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={deleting}
-                className="rounded-full bg-rose-500 px-3 py-1 font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
-              >
-                {deleting ? '删除中…' : '确认删除'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmingDelete(false)
-                  setActionError('')
-                }}
-                disabled={deleting}
-                className="rounded-full px-2.5 py-1 text-zinc-500 transition hover:bg-black/5 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/10"
-              >
-                取消
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmingDelete(true)
-                setActionError('')
-              }}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] text-zinc-400 transition hover:bg-rose-500/[0.08] hover:text-rose-500 dark:text-zinc-500 dark:hover:text-rose-300"
-            >
-              <IconTrash className="h-3.5 w-3.5" />
-              删除
-            </button>
-          ))}
       </div>
-
-      {images.length > 0 && (
-        <div className={`mt-3 overflow-hidden ${single ? '' : 'grid grid-cols-2 gap-1.5'}`}>
-          {images.map((img, i) => (
-            <button
-              type="button"
-              key={img.id}
-              onClick={() => onOpenImage?.(images, i)}
-              className={`group relative block overflow-hidden bg-black/[0.03] dark:bg-white/[0.04] ${
-                single ? 'w-full rounded-2xl' : 'aspect-square rounded-xl'
-              }`}
-              aria-label="查看大图"
-            >
-              <img
-                src={img.url}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className={
-                  single
-                    ? 'max-h-[640px] w-full object-contain'
-                    : 'h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]'
-                }
-              />
-            </button>
-          ))}
-        </div>
-      )}
-
-      {share.caption && (
-        <p className="mt-3.5 whitespace-pre-wrap break-words text-[15px] leading-[1.85] text-zinc-700 dark:text-zinc-300">
-          {share.caption}
-        </p>
-      )}
-
-      {actionError && (
-        <p role="alert" className="mt-2 text-[12px] text-rose-500">
-          {actionError}
-        </p>
-      )}
     </article>
   )
 }
@@ -309,7 +349,11 @@ function ShareComposer({ onCreated, onSessionExpired, onClose }) {
       if (created) {
         onCreated?.({
           ...created,
-          images: (created.images || []).map((img) => ({ ...img, url: shareImageUrl(img.id) })),
+          images: (created.images || []).map((img) => ({
+            ...img,
+            url: shareImageUrl(img.id),
+            thumbUrl: shareThumbUrl(img.id),
+          })),
         })
       }
       setCaption('')
@@ -412,7 +456,7 @@ function ShareComposer({ onCreated, onSessionExpired, onClose }) {
           </div>
         )}
         <p className="mt-2 text-[11.5px] text-zinc-400 dark:text-zinc-500">
-          支持 JPG / PNG / WebP，最多 4 张。图片会先在浏览器里压缩再上传。
+          支持 JPG / PNG / WebP，最多 4 张。上传前会先在浏览器里压缩，并自动生成列表用的小缩略图。
         </p>
       </div>
 
@@ -434,6 +478,13 @@ function ShareComposer({ onCreated, onSessionExpired, onClose }) {
 }
 
 function Lightbox({ state, onClose, onStep }) {
+  const currentUrl = state?.images?.[state.index]?.url || ''
+  const [loaded, setLoaded] = useState(false)
+
+  useEffect(() => {
+    setLoaded(false)
+  }, [currentUrl])
+
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === 'Escape') onClose()
@@ -493,14 +544,21 @@ function Lightbox({ state, onClose, onStep }) {
         </>
       )}
 
+      {!loaded && (
+        <span className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 font-mono text-[11px] text-white/80">
+          原图加载中…
+        </span>
+      )}
       <img
         src={current.url}
         alt=""
+        decoding="async"
+        onLoad={() => setLoaded(true)}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[86vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+        className={`max-h-[86vh] max-w-[92vw] rounded-xl object-contain shadow-2xl transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'}`}
       />
       {images.length > 1 && (
-        <span className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 font-mono text-[11px] text-white/85">
+        <span className={`absolute left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 font-mono text-[11px] text-white/85 ${loaded ? 'bottom-5' : 'bottom-14'}`}>
           {index + 1} / {images.length}
         </span>
       )}
@@ -510,18 +568,20 @@ function Lightbox({ state, onClose, onStep }) {
 
 function Skeleton() {
   return (
-    <div className="space-y-5" aria-hidden="true">
+    <div className="overflow-hidden rounded-2xl border border-black/8 bg-white/70 dark:border-white/10 dark:bg-white/[0.04]" aria-hidden="true">
       {[0, 1].map((i) => (
-        <div key={i} className="animate-pulse rounded-3xl border border-black/8 bg-white/60 p-5 dark:border-white/10 dark:bg-white/[0.04]">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-full bg-black/[0.07] dark:bg-white/10" />
-            <div className="space-y-2">
-              <div className="h-3 w-16 rounded bg-black/[0.07] dark:bg-white/10" />
-              <div className="h-2.5 w-12 rounded bg-black/[0.05] dark:bg-white/[0.07]" />
+        <div
+          key={i}
+          className={`animate-pulse px-4 py-4 sm:px-5 sm:py-5 ${i ? 'border-t border-black/[0.06] dark:border-white/[0.07]' : ''}`}
+        >
+          <div className="flex gap-3">
+            <div className="h-10 w-10 shrink-0 rounded-full bg-black/[0.07] dark:bg-white/10" />
+            <div className="flex-1 space-y-2">
+              <div className="h-3.5 w-16 rounded bg-black/[0.07] dark:bg-white/10" />
+              <div className="h-3 w-2/3 rounded bg-black/[0.05] dark:bg-white/[0.07]" />
+              <div className="h-[132px] w-[132px] rounded-md bg-black/[0.05] dark:bg-white/[0.07]" />
             </div>
           </div>
-          <div className="mt-4 h-56 w-full rounded-2xl bg-black/[0.05] dark:bg-white/[0.07]" />
-          <div className="mt-3 h-3 w-2/3 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
         </div>
       ))}
     </div>
@@ -643,7 +703,7 @@ export default function Share() {
         <div className="blob right-0 top-10 h-72 w-72 bg-indigo-400/20 dark:bg-indigo-600/15" />
       </div>
 
-      <div className="mx-auto max-w-3xl">
+      <div className="mx-auto max-w-2xl">
         <header className="stagger flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-500">Share</p>
@@ -715,17 +775,18 @@ export default function Share() {
               <p className="mt-3 text-[15px] text-zinc-500 dark:text-zinc-400">还没有分享，过段时间再来看看。</p>
             </div>
           ) : (
-            <div className="space-y-5">
-              {rows.map((share, index) => (
-                <ShareCard
-                  key={share.id}
-                  share={share}
-                  index={index}
-                  isOwner={isOwner}
-                  onDeleted={handleDeleted}
-                  onOpenImage={(images, idx) => setLightbox({ images, index: idx })}
-                />
-              ))}
+            <div className="overflow-hidden rounded-2xl border border-black/8 bg-white/70 shadow-soft backdrop-blur dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="divide-y divide-black/[0.06] dark:divide-white/[0.07]">
+                {rows.map((share) => (
+                  <ShareCard
+                    key={share.id}
+                    share={share}
+                    isOwner={isOwner}
+                    onDeleted={handleDeleted}
+                    onOpenImage={(images, idx) => setLightbox({ images, index: idx })}
+                  />
+                ))}
+              </div>
             </div>
           )}
 

@@ -1,8 +1,8 @@
-import { AUTH_BASE, getSession } from './auth.js'
+import { AUTH_BASE } from './auth.js'
 
 /* 访问统计：
    - 页面每次切换（hash 视图变化）上报一次记录到 Worker /stats/hit；
-   - 看板数据 /stats/summary 只有站长本人的会话能拿；
+   - 看板数据 /stats/summary 公开可读（站内 Origin 限制）；
    - 文章页阅读数 /stats/page 公开可读。 */
 
 export const STATS_RANGES = [7, 30]
@@ -43,14 +43,10 @@ export function recordPageView(path) {
   if (lastHit.path === path && now - lastHit.at < 800) return
   lastHit = { path, at: now }
 
-  const headers = { 'content-type': 'application/json' }
-  const session = getSession()
-  if (session?.token) headers.Authorization = `Bearer ${session.token}`
-
   try {
     fetch(`${AUTH_BASE}/stats/hit`, {
       method: 'POST',
-      headers,
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ path }),
       keepalive: true,
     }).catch(() => {})
@@ -73,16 +69,9 @@ export async function fetchPageViews(path) {
 }
 
 export async function fetchStatsSummary(days = 7) {
-  const session = getSession()
-  if (!session?.token) {
-    throw Object.assign(new Error('login required'), { cause: { code: 'stats_auth_required' } })
-  }
-
   let res
   try {
-    res = await fetch(`${AUTH_BASE}/stats/summary?days=${encodeURIComponent(days)}`, {
-      headers: { Authorization: `Bearer ${session.token}` },
-    })
+    res = await fetch(`${AUTH_BASE}/stats/summary?days=${encodeURIComponent(days)}`)
   } catch {
     throw Object.assign(new Error('network error'), { cause: { code: 'network' } })
   }
@@ -105,8 +94,6 @@ export async function fetchStatsSummary(days = 7) {
 
 export function describeStatsError(error) {
   const raw = `${error?.code || ''} ${error?.message || ''} ${error?.details || ''}`
-  if (raw.includes('stats_auth_required')) return '登录已失效，请重新用站长 GitHub 账号登录。'
-  if (raw.includes('stats_forbidden')) return '只有站长账号可以查看访问数据。'
   if (raw.includes('network') || /fetch|Failed|network/i.test(raw)) return '网络好像断了，检查一下网络再试。'
   return '访问数据没有加载出来，稍后再试。'
 }

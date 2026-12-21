@@ -1,15 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import {
-  authErrorMessage,
-  clearSession,
-  consumeAuthRedirect,
-  getSession,
-  isSiteOwnerSession,
-  loginUrl,
-} from '../lib/auth.js'
 import { findPost } from '../lib/posts.js'
 import { describeStatsError, fetchStatsSummary, STATS_RANGES, statsPageLabel } from '../lib/stats.js'
-import { IconChart, IconEye, IconGithub, IconLock, IconRefresh, IconUsers } from '../components/Icons.jsx'
+import { IconChart, IconEye, IconRefresh, IconUsers } from '../components/Icons.jsx'
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN')
@@ -250,21 +242,11 @@ function StatsSkeleton() {
 }
 
 export default function Stats() {
-  const [session, setSession] = useState(() => getSession())
-  const [authError, setAuthError] = useState('')
   const [days, setDays] = useState(7)
   const [stats, setStats] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
-
-  useEffect(() => {
-    const result = consumeAuthRedirect()
-    if (result.session) setSession(result.session)
-    if (result.error) setAuthError(result.error)
-  }, [])
-
-  const isOwner = isSiteOwnerSession(session)
 
   const load = useCallback(async (range) => {
     setLoading(true)
@@ -276,24 +258,15 @@ export default function Stats() {
         new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       )
     } catch (err) {
-      const cause = err?.cause || err
-      if (cause?.code === 'stats_auth_required') {
-        clearSession()
-        setSession(null)
-        setStats(null)
-        setAuthError('expired')
-      } else if (cause?.code === 'stats_forbidden') {
-        setStats(null)
-      }
-      setError(describeStatsError(cause))
+      setError(describeStatsError(err?.cause || err))
     } finally {
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    if (isOwner) load(days)
-  }, [isOwner, days, load])
+    load(days)
+  }, [days, load])
 
   const totals = stats?.totals || {}
   const pages = Array.isArray(stats?.pages) ? stats.pages : []
@@ -313,44 +286,12 @@ export default function Stats() {
             <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-500">Analytics</p>
             <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-[2.6rem]">数据看板</h1>
             <p className="mt-4 max-w-xl text-[15px] leading-[1.85] text-zinc-600 dark:text-zinc-400">
-              只给自己看的访问统计：每天来了多少人、看了哪些页面。
+              公开的访问统计：每天来了多少人、看了哪些页面。
             </p>
           </div>
         </header>
 
-        {authError && (
-          <p role="alert" className="mt-4 text-[12.5px] text-rose-500">
-            {authErrorMessage(authError)}
-          </p>
-        )}
-
-        {!session ? (
-          <div className="mt-10 rounded-3xl border border-dashed border-black/10 px-6 py-14 text-center dark:border-white/15">
-            <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-indigo-500/10 text-indigo-500 dark:text-indigo-300">
-              <IconLock className="h-6 w-6" />
-            </span>
-            <h2 className="mt-4 text-[15px] font-medium text-zinc-700 dark:text-zinc-200">站长专属页面</h2>
-            <p className="mx-auto mt-2 max-w-sm text-[13.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-              用站长 GitHub 账号登录后查看；其他账号和未登录访客看不到这里的数据。
-            </p>
-            <a
-              href={loginUrl('#/stats')}
-              className="mt-5 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white transition hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/20 dark:bg-white dark:text-ink"
-            >
-              <IconGithub className="h-4 w-4" />
-              使用 GitHub 登录
-            </a>
-          </div>
-        ) : !isOwner ? (
-          <div className="mt-10 rounded-2xl border border-amber-500/25 bg-amber-500/[0.08] px-4 py-3 text-[13px] text-amber-700 dark:text-amber-300">
-            当前登录的是 @{session.login}，只有站长账号可以查看访问数据。
-            <a href="#/guestbook" className="ml-1 underline underline-offset-2">
-              去留言板切换账号
-            </a>
-          </div>
-        ) : (
-          <>
-            <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+        <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
               <div
                 role="tablist"
                 aria-label="统计时间范围"
@@ -505,10 +446,8 @@ export default function Stats() {
 
             <p className="mt-6 text-[11.5px] leading-[1.9] text-zinc-400 dark:text-zinc-500">
               统计口径：每次切换页面记 1 次浏览；访客按「当天 + IP 的不可逆哈希」去重，不保存原始 IP，跨天自动失效；
-              站长本人登录后的浏览不计入；本页与接口请求不统计。
+              所有访客（含站长本人）的浏览都计数；本页与接口请求不统计。
             </p>
-          </>
-        )}
       </div>
     </main>
   )

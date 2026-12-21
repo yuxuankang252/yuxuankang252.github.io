@@ -14,8 +14,8 @@
  *  10. POST /share/delete       仅站长会话可用 → 签名 → 删除一条分享（图片级联删除）
  *  11. GET  /share/image/:id    按图片 id 返回原图二进制（公开只读，带一年缓存）
  *  12. GET  /share/thumb/:id    按图片 id 返回小缩略图（列表用，公开只读，带一年缓存）
- *  13. POST /stats/hit          记录一次页面浏览（IP 按天 HMAC 成匿名指纹，站长本人浏览不计入）
- *  14. GET  /stats/summary      站长数据看板：近 N 天浏览/访客序列、热门页面、累计值（仅站长会话）
+ *  13. POST /stats/hit          记录一次页面浏览（所有人包括站长本人都计数；IP 按天 HMAC 成匿名指纹）
+ *  14. GET  /stats/summary      公开数据看板：近 N 天浏览/访客序列、热门页面、累计值
  *  15. GET  /stats/page         公开读取单个页面的累计阅读数（文章页「阅读 N」用）
  *
  * 安全边界：
@@ -1207,18 +1207,12 @@ export default {
       return response
     }
 
-    /* ---------- 访问统计：记录一次页面浏览（站长本人浏览不计入） ---------- */
+    /* ---------- 访问统计：记录一次页面浏览（所有人包括站长本人都计数） ---------- */
     if (url.pathname === '/stats/hit') {
       if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
       if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
       if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
         return json({ error: 'stats_unavailable' }, 503, origin)
-      }
-
-      // 站长自己逛站不计数（前端会带上登录 token，这里识别后直接返回）
-      const session = await readSession(request, env)
-      if (session && Number(session.sub) === OWNER_GITHUB_ID) {
-        return json({ counted: false, reason: 'owner' }, 200, origin)
       }
 
       let body
@@ -1239,29 +1233,17 @@ export default {
       const rpc = await callRpc('stats_hit', { p_path: pagePath, p_visitor: visitor, p_ts: ts, p_sig: sig })
       if (rpc.unreachable) return json({ error: 'stats_unreachable' }, 502, origin)
       if (!rpc.ok) {
-        const code = rpc.raw.includes('stats_bad_content')
-          ? 'stats_bad_content'
-          : rpc.raw.includes('stats_auth_required')
-            ? 'stats_auth_required'
-            : 'stats_failed'
-        return json(
-          { error: code },
-          code === 'stats_bad_content' ? 400 : code === 'stats_auth_required' ? 401 : 502,
-          origin,
-        )
+        const code = rpc.raw.includes('stats_bad_content') ? 'stats_bad_content' : 'stats_failed'
+        return json({ error: code }, code === 'stats_bad_content' ? 400 : 502, origin)
       }
       return json({ counted: true }, 200, origin)
     }
 
-    /* ---------- 站长数据看板：近 N 天概览（仅站长会话） ---------- */
+    /* ---------- 公开数据看板：近 N 天概览（任何人可读，仅限站内 Origin） ---------- */
     if (url.pathname === '/stats/summary') {
       if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, origin)
       if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
       if (!env.SESSION_SECRET) return json({ error: 'stats_unavailable' }, 503, origin)
-
-      const session = await readSession(request, env)
-      if (!session) return json({ error: 'stats_auth_required' }, 401, origin)
-      if (Number(session.sub) !== OWNER_GITHUB_ID) return json({ error: 'stats_forbidden' }, 403, origin)
 
       const rawDays = Number(url.searchParams.get('days') || 7)
       const days = Number.isFinite(rawDays) ? Math.min(90, Math.max(1, Math.round(rawDays))) : 7

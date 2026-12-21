@@ -23,7 +23,7 @@ import { recordPageView, statsPathForRoute } from './lib/stats.js'
      #/post/<slug>         单篇正文
      #/guestbook           留言板
      #/share               分享栏
-     #/stats               站长数据看板（仅站长可见）
+     #/stats               数据看板（公开可读）
 */
 export function parseHash() {
   const hash = window.location.hash || ''

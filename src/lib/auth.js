@@ -56,6 +56,25 @@ function writeStored(session) {
   } catch {
     /* 隐身模式写不了就算了 */
   }
+  notifySession()
+}
+
+/* 登录状态变化通知（导航栏里的站长入口靠它刷新） */
+const sessionListeners = new Set()
+
+export function subscribeSession(listener) {
+  sessionListeners.add(listener)
+  return () => sessionListeners.delete(listener)
+}
+
+function notifySession() {
+  for (const listener of sessionListeners) {
+    try {
+      listener()
+    } catch {
+      /* 单个订阅者出错不影响其他 */
+    }
+  }
 }
 
 export function getSession() {
@@ -68,6 +87,7 @@ export function clearSession() {
   } catch {
     /* ignore */
   }
+  notifySession()
 }
 
 export function loginUrl(returnHash = '#/guestbook') {

@@ -144,6 +144,37 @@ export function IconLock({ className = 'h-4 w-4' }) {
   )
 }
 
+export function IconEye({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </svg>
+  )
+}
+
+export function IconUsers({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <circle cx="9" cy="8.5" r="3.2" />
+      <path d="M3 19.5c0-3 2.7-5.2 6-5.2s6 2.2 6 5.2" />
+      <path d="M16 5.6a3.1 3.1 0 0 1 0 6" />
+      <path d="M17.5 14.6c2.1.5 3.5 2 3.5 4.4" />
+    </svg>
+  )
+}
+
+export function IconRefresh({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <path d="M20 11a8 8 0 0 0-14.3-4.2L4 8.5" />
+      <path d="M4 4v4.5h4.5" />
+      <path d="M4 13a8 8 0 0 0 14.3 4.2L20 15.5" />
+      <path d="M20 20v-4.5h-4.5" />
+    </svg>
+  )
+}
+
 export function IconGithub({ className = 'h-[18px] w-[18px]' }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>

@@ -5,7 +5,9 @@ import Home from './pages/Home.jsx'
 import Blog from './pages/Blog.jsx'
 import Guestbook from './pages/Guestbook.jsx'
 import Share from './pages/Share.jsx'
+import Stats from './pages/Stats.jsx'
 import { findPost } from './lib/posts.js'
+import { recordPageView, statsPathForRoute } from './lib/stats.js'
 
 /* 单页 hash 路由。首页和博客在同一个 HTML 里切换，
    这样 MusicPlayer 只挂载一次，切页时 <audio> 不会被销毁，音乐真正不断。
@@ -21,6 +23,7 @@ import { findPost } from './lib/posts.js'
      #/post/<slug>         单篇正文
      #/guestbook           留言板
      #/share               分享栏
+     #/stats               站长数据看板（仅站长可见）
 */
 export function parseHash() {
   const hash = window.location.hash || ''
@@ -39,6 +42,9 @@ export function parseHash() {
   if (kind === 'share') {
     return { view: 'share', slug: '', tag: '', hash }
   }
+  if (kind === 'stats') {
+    return { view: 'stats', slug: '', tag: '', hash }
+  }
   return { view: 'list', slug: '', tag: '', hash }
 }
 
@@ -50,6 +56,8 @@ const GUESTBOOK_TITLE = '留言板 · Coco'
 const GUESTBOOK_DESC = '给 Coco 留言 —— 用 GitHub 登录后留下你的话。'
 const SHARE_TITLE = '分享 · Coco'
 const SHARE_DESC = 'Coco 的分享栏 —— 一些照片、截图和随手记。'
+const STATS_TITLE = '数据看板 · Coco'
+const STATS_DESC = 'Coco 的站点访问数据看板。'
 
 function setMeta(name, content) {
   let meta = document.querySelector(`meta[name="${name}"]`)
@@ -85,6 +93,9 @@ export default function App() {
     } else if (route.view === 'share') {
       document.title = SHARE_TITLE
       setMeta('description', SHARE_DESC)
+    } else if (route.view === 'stats') {
+      document.title = STATS_TITLE
+      setMeta('description', STATS_DESC)
     } else if (route.view === 'list') {
       document.title = BLOG_TITLE
       setMeta('description', BLOG_DESC)
@@ -116,6 +127,12 @@ export default function App() {
     else window.scrollTo({ top: 0, behavior: 'instant' })
   }, [route.view, route.hash])
 
+  /* 访问统计：切换页面时静默记一次浏览（首页锚点变化不重复记） */
+  useEffect(() => {
+    const path = statsPathForRoute(route)
+    if (path) recordPageView(path)
+  }, [route.view, route.slug, route.tag])
+
   return (
     <>
       <Nav
@@ -124,9 +141,11 @@ export default function App() {
             ? 'guestbook'
             : route.view === 'share'
               ? 'share'
-              : isBlog
-                ? 'blog'
-                : 'home'
+              : route.view === 'stats'
+                ? 'stats'
+                : isBlog
+                  ? 'blog'
+                  : 'home'
         }
       />
       {/* 视图转场：换 key 才会重放进场动画。
@@ -135,6 +154,8 @@ export default function App() {
       <div key={route.view === 'post' ? `post:${route.slug}` : route.view} className="view-anim">
         {route.view === 'share' ? (
           <Share />
+        ) : route.view === 'stats' ? (
+          <Stats />
         ) : route.view === 'guestbook' ? (
           <Guestbook />
         ) : isBlog ? (

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTheme } from '../theme.jsx'
 import { profile } from '../data/site.js'
+import { getSession, isSiteOwnerSession, subscribeSession } from '../lib/auth.js'
 import { IconClose, IconMenu, IconMoon, IconSun } from './Icons.jsx'
 
 const links = [
@@ -27,6 +28,9 @@ export default function Nav({ current = 'home' }) {
   // 全站单页：博客是 hash 视图（#/blog），不是另一个 HTML，点它不会重建页面
   const blogHref = '#/blog'
   const homeHref = '#top'
+  // 「数据」入口只给站长看；订阅登录变化，OAuth 回跳写入会话后导航能立刻更新
+  const [ownerViewer, setOwnerViewer] = useState(() => isSiteOwnerSession(getSession()))
+  useEffect(() => subscribeSession(() => setOwnerViewer(isSiteOwnerSession(getSession()))), [])
 
   return (
     <header
@@ -79,6 +83,19 @@ export default function Nav({ current = 'home' }) {
           >
             留言
           </a>
+          {ownerViewer && (
+            <a
+              href="#/stats"
+              aria-current={current === 'stats' ? 'page' : undefined}
+              className={`nav-link rounded-lg px-3 py-2 text-sm transition ${
+                current === 'stats'
+                  ? 'font-medium text-ink dark:text-white'
+                  : 'text-zinc-600 hover:bg-black/5 hover:text-ink dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white'
+              }`}
+            >
+              数据
+            </a>
+          )}
         </nav>
 
         <div className="flex items-center gap-1.5">
@@ -150,6 +167,15 @@ export default function Nav({ current = 'home' }) {
             >
               留言
             </a>
+            {ownerViewer && (
+              <a
+                href="#/stats"
+                onClick={() => setOpen(false)}
+                className="block rounded-xl px-3 py-3 text-sm text-zinc-700 transition hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/10"
+              >
+                数据
+              </a>
+            )}
             <a
               href="#contact"
               onClick={() => setOpen(false)}

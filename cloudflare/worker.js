@@ -14,6 +14,9 @@
  *  10. POST /share/delete       仅站长会话可用 → 签名 → 删除一条分享（图片级联删除）
  *  11. GET  /share/image/:id    按图片 id 返回原图二进制（公开只读，带一年缓存）
  *  12. GET  /share/thumb/:id    按图片 id 返回小缩略图（列表用，公开只读，带一年缓存）
+ *  13. POST /stats/hit          记录一次页面浏览（IP 按天 HMAC 成匿名指纹，站长本人浏览不计入）
+ *  14. GET  /stats/summary      站长数据看板：近 N 天浏览/访客序列、热门页面、累计值（仅站长会话）
+ *  15. GET  /stats/page         公开读取单个页面的累计阅读数（文章页「阅读 N」用）
  *
  * 安全边界：
  *   - 浏览器拿不到 GUESTBOOK_SIGN_SECRET，数据库触发器只认 Worker 生成的 HMAC 签名，
@@ -184,6 +187,18 @@ function shareRpcStatus(code) {
   if (code === 'share_not_found') return 404
   if (code === 'share_bad_content') return 400
   return 502
+}
+
+/* 统计路径白名单：只认站内这几类 hash 视图，挡掉任意字符串与路径穿越 */
+const STATS_PATH_RE = /^(?:\/(?:blog|guestbook|share)?|\/post\/[a-z0-9][a-z0-9-]{0,79}|\/tag\/[^/#?]{1,40})$/
+
+function isStatsPath(value) {
+  return typeof value === 'string' && value.length <= 120 && STATS_PATH_RE.test(value)
+}
+
+/* 东八区日期 YYYY-MM-DD（和数据库 (now() AT TIME ZONE 'Asia/Shanghai')::date 对齐） */
+function shanghaiDay() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
 }
 
 async function hmacB64url(secret, data) {
@@ -1190,6 +1205,85 @@ export default {
         }
       }
       return response
+    }
+
+    /* ---------- 访问统计：记录一次页面浏览（站长本人浏览不计入） ---------- */
+    if (url.pathname === '/stats/hit') {
+      if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET || !env.GUESTBOOK_SIGN_SECRET) {
+        return json({ error: 'stats_unavailable' }, 503, origin)
+      }
+
+      // 站长自己逛站不计数（前端会带上登录 token，这里识别后直接返回）
+      const session = await readSession(request, env)
+      if (session && Number(session.sub) === OWNER_GITHUB_ID) {
+        return json({ counted: false, reason: 'owner' }, 200, origin)
+      }
+
+      let body
+      try {
+        body = await request.json()
+      } catch {
+        return json({ error: 'stats_bad_content' }, 400, origin)
+      }
+      const pagePath = body && typeof body.path === 'string' ? body.path : ''
+      if (!isStatsPath(pagePath)) return json({ error: 'stats_bad_content' }, 400, origin)
+
+      // 访客指纹 = HMAC(当天日期, IP)，按天失效；不保存原始 IP
+      const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0'
+      const visitor = (await hmacHex(env.SESSION_SECRET, `stats_visitor\n${shanghaiDay()}\n${ip}`)).slice(0, 24)
+
+      const ts = nowSec()
+      const sig = await hmacHex(env.GUESTBOOK_SIGN_SECRET, ['stats_hit', pagePath, visitor, String(ts)].join('\n'))
+      const rpc = await callRpc('stats_hit', { p_path: pagePath, p_visitor: visitor, p_ts: ts, p_sig: sig })
+      if (rpc.unreachable) return json({ error: 'stats_unreachable' }, 502, origin)
+      if (!rpc.ok) {
+        const code = rpc.raw.includes('stats_bad_content')
+          ? 'stats_bad_content'
+          : rpc.raw.includes('stats_auth_required')
+            ? 'stats_auth_required'
+            : 'stats_failed'
+        return json(
+          { error: code },
+          code === 'stats_bad_content' ? 400 : code === 'stats_auth_required' ? 401 : 502,
+          origin,
+        )
+      }
+      return json({ counted: true }, 200, origin)
+    }
+
+    /* ---------- 站长数据看板：近 N 天概览（仅站长会话） ---------- */
+    if (url.pathname === '/stats/summary') {
+      if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (!origin || !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      if (!env.SESSION_SECRET) return json({ error: 'stats_unavailable' }, 503, origin)
+
+      const session = await readSession(request, env)
+      if (!session) return json({ error: 'stats_auth_required' }, 401, origin)
+      if (Number(session.sub) !== OWNER_GITHUB_ID) return json({ error: 'stats_forbidden' }, 403, origin)
+
+      const rawDays = Number(url.searchParams.get('days') || 7)
+      const days = Number.isFinite(rawDays) ? Math.min(90, Math.max(1, Math.round(rawDays))) : 7
+      const rpc = await callRpc('stats_summary', { days })
+      if (rpc.unreachable) return json({ error: 'stats_unreachable' }, 502, origin)
+      if (!rpc.ok) return json({ error: 'stats_failed' }, 502, origin)
+      const out = json({ stats: rpc.data }, 200, origin)
+      out.headers.set('cache-control', 'no-store')
+      return out
+    }
+
+    /* ---------- 单页阅读数：公开只读（文章页「阅读 N」用） ---------- */
+    if (url.pathname === '/stats/page') {
+      if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, origin)
+      if (origin && !isAllowedOrigin(origin)) return json({ error: 'origin_not_allowed' }, 403)
+      const pagePath = url.searchParams.get('path') || ''
+      if (!isStatsPath(pagePath)) return json({ error: 'stats_bad_content' }, 400, origin)
+      const rpc = await callRpc('stats_page_views', { p_path: pagePath })
+      if (rpc.unreachable) return json({ error: 'stats_unreachable' }, 502, origin)
+      if (!rpc.ok) return json({ error: 'stats_failed' }, 502, origin)
+      const raw = Number(rpc.data)
+      return json({ path: pagePath, views: Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0 }, 200, origin)
     }
 
     /* ---------- 数据库只读代理 ---------- */

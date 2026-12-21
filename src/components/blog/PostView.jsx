@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatDate, neighborsOf } from '../../lib/posts.js'
+import { fetchPageViews } from '../../lib/stats.js'
 import { IconArrowLeft, IconArrowRight } from '../Icons.jsx'
 import Toc from './Toc.jsx'
 
@@ -99,6 +100,17 @@ export default function PostView({ post }) {
   const articleRef = useRef(null)
   const { prev, next } = neighborsOf(post.slug)
   useCodeCopyButtons(articleRef, post.slug)
+  const [views, setViews] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    fetchPageViews(`/post/${post.slug}`).then((n) => {
+      if (alive) setViews(n)
+    })
+    return () => {
+      alive = false
+    }
+  }, [post.slug])
 
   return (
     <>
@@ -118,6 +130,12 @@ export default function PostView({ post }) {
             <time dateTime={post.meta.date}>{formatDate(post.meta.date)}</time>
             <span aria-hidden="true">·</span>
             <span>{post.minutes} 分钟读完</span>
+            {views > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span data-testid="post-views">阅读 {views.toLocaleString('zh-CN')}</span>
+              </>
+            )}
           </div>
 
           <h1 className="mt-4 text-[1.9rem] font-semibold leading-[1.25] tracking-tight sm:text-[2.5rem]">

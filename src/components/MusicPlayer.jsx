@@ -3,16 +3,19 @@ import { PLAYLISTS, fetchLyrics, fetchPlaylist, formatTime } from '../lib/meting
 import {
   IconChevronRight,
   IconList,
+  IconLyric,
   IconMusic,
   IconNext,
   IconPause,
   IconPlay,
   IconPrev,
+  IconShuffle,
   IconVolume,
   IconVolumeMute,
 } from './Icons.jsx'
 
 const VOLUME_KEY = 'music:volume'
+const SHUFFLE_KEY = 'music:shuffle'
 
 // 首页和博客是两个独立的 HTML 入口（Vite 多页），点「博客」是整页导航：
 // 旧页面卸载 → <audio> 一起销毁 → 声音必然断掉。跨文档没法让同一个音频元素活下来，
@@ -43,6 +46,15 @@ function readResume() {
   }
 }
 
+// 随机播放开关记在 localStorage，下次打开还是上次的选择
+function readShuffle() {
+  try {
+    return localStorage.getItem(SHUFFLE_KEY) === '1'
+  } catch (e) {
+    return false
+  }
+}
+
 export default function MusicPlayer() {
   const audioRef = useRef(null)
   const wantPlay = useRef(false) // 记录"播不播"的意图，切歌后据此决定是否自动继续
@@ -55,18 +67,28 @@ export default function MusicPlayer() {
   const volRef = useRef({ volume: 0.75, muted: false })
   const lastSave = useRef(0)
   const autoLoadStarted = useRef(false)
+  // 随机播放：bag = 这一轮还没播过的曲目下标；history = 走过的路，用来支持「上一首」
+  const shuffleBag = useRef([])
+  const shuffleHistory = useRef([])
+  // 歌词视图：滚动容器 / 当前高亮那句 / 上次手动滚动的时刻（短时间内别抢滚动条）
+  const lyricBoxRef = useRef(null)
+  const activeLineRef = useRef(null)
+  const manualScrollAt = useRef(0)
 
   const [tracks, setTracks] = useState([])
   const [status, setStatus] = useState('idle') // idle | loading | ready | error
   const [index, setIndex] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [open, setOpen] = useState(false)
-  const [view, setView] = useState('play') // play | list
+  const [view, setView] = useState('play') // play | list | lyrics
   const [cur, setCur] = useState(0)
   const [dur, setDur] = useState(0)
   const [volume, setVolume] = useState(readVolume)
   const [muted, setMuted] = useState(false)
+  const [shuffle, setShuffle] = useState(readShuffle)
   const [lyricIdx, setLyricIdx] = useState(-1)
+  const [lyrics, setLyrics] = useState([])
+  const [lyricLoaded, setLyricLoaded] = useState(false)
   const [note, setNote] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [needTap, setNeedTap] = useState(false) // 换页后浏览器拦了自动播放，等用户点一下
@@ -306,22 +328,50 @@ export default function MusicPlayer() {
 
   /* ---------- 歌词 ---------- */
   useEffect(() => {
+    // 换歌先清空：别在暂停状态下还挂着上一首的歌词
+    lyricRef.current = []
+    setLyrics([])
+    setLyricLoaded(false)
+    setLyricIdx(-1)
+
     if (!track?.lrc) {
-      lyricRef.current = []
-      setLyricIdx(-1)
+      setLyricLoaded(true)
       return
     }
     let alive = true
     fetchLyrics(track.lrc).then((lines) => {
       if (!alive) return
       lyricRef.current = lines
-      setLyricIdx(-1)
+      setLyrics(lines)
+      setLyricLoaded(true)
     })
     return () => {
       alive = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.lrc])
+
+  // 歌词视图：当前那句自动滚到框中间；用户刚手动滚过 3 秒内先不抢
+  useEffect(() => {
+    if (view !== 'lyrics') return
+    if (Date.now() - manualScrollAt.current < 3000) return
+    const box = lyricBoxRef.current
+    const el = activeLineRef.current
+    if (!box || !el) return
+    const boxRect = box.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const target = box.scrollTop + (elRect.top - boxRect.top) - box.clientHeight / 2 + elRect.height / 2
+    const reduce =
+      typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    box.scrollTo({ top: Math.max(0, target), behavior: reduce ? 'auto' : 'smooth' })
+  }, [view, lyricIdx, lyrics, track?.key])
+
+  // 随机播放开关持久化
+  useEffect(() => {
+    try {
+      localStorage.setItem(SHUFFLE_KEY, shuffle ? '1' : '0')
+    } catch (e) {}
+  }, [shuffle])
 
   /* ---------- 系统媒体控制（音量键 / 耳机键 / 锁屏卡片） ---------- */
   useEffect(() => {
@@ -338,7 +388,7 @@ export default function MusicPlayer() {
       navigator.mediaSession.setActionHandler('nexttrack', () => step(1))
     } catch (e) {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [track?.key])
+  }, [track?.key, shuffle, tracks.length])
 
   /* ---------- 交互 ---------- */
   const openPanel = () => {
@@ -369,10 +419,43 @@ export default function MusicPlayer() {
   }
 
   const step = (d, force = false) => {
-    if (tracks.length < 2) return
+    const n = tracks.length
+    if (n < 2) return
     const a = audioRef.current
     wantPlay.current = force || (a ? !a.paused : false)
-    setIndex((i) => (i + d + tracks.length) % tracks.length)
+
+    if (!shuffle) {
+      setIndex((i) => (i + d + n) % n)
+      return
+    }
+
+    // 随机播放：前进从「这一轮没播过的」里面抽（抽完一轮再重新洗牌，不会短期内重复）；
+    // 后退优先回到上一首随机到的歌，没有历史就随机挑一首
+    if (d < 0) {
+      const back = shuffleHistory.current.pop()
+      if (typeof back === 'number' && back >= 0 && back < n && back !== index) {
+        setIndex(back)
+        return
+      }
+    } else {
+      shuffleHistory.current.push(index)
+      if (shuffleHistory.current.length > 200) shuffleHistory.current.shift()
+    }
+
+    let bag = shuffleBag.current.filter((i) => i >= 0 && i < n && i !== index)
+    if (!bag.length) {
+      bag = []
+      for (let i = 0; i < n; i++) if (i !== index) bag.push(i)
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const tmp = bag[i]
+        bag[i] = bag[j]
+        bag[j] = tmp
+      }
+    }
+    const next = bag.shift()
+    shuffleBag.current = bag
+    if (typeof next === 'number') setIndex(next)
   }
 
   const prev = () => {
@@ -391,7 +474,41 @@ export default function MusicPlayer() {
       return
     }
     wantPlay.current = true
+    if (shuffle) {
+      // 手动点了一首：把它从袋子里拿走免得又抽到，当前这首记进历史
+      shuffleBag.current = shuffleBag.current.filter((x) => x !== i)
+      shuffleHistory.current.push(index)
+    }
     setIndex(i)
+  }
+
+  const toggleShuffle = () => {
+    const next = !shuffle
+    setShuffle(next)
+    shuffleBag.current = []
+    shuffleHistory.current = []
+    toast(next ? '已开启随机播放' : '已切回顺序播放')
+  }
+
+  // 点歌词：从那一句开始播（没在播就顺便播起来）
+  const seekToLine = (line, i) => {
+    const a = audioRef.current
+    if (!a) return
+    const t = Math.max(0, line.time + 0.01)
+    try {
+      a.currentTime = t
+      setCur(t)
+      setLyricIdx(i)
+    } catch (e) {}
+    if (a.paused) {
+      wantPlay.current = true
+      a.play()
+        .then(() => {
+          setPlaying(true)
+          setNeedTap(false)
+        })
+        .catch(() => {})
+    }
   }
 
   const seek = (e) => {
@@ -446,7 +563,7 @@ export default function MusicPlayer() {
 
   const progress = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0
 
-  const lines = lyricRef.current
+  const lines = lyrics
   const curLine = lyricIdx >= 0 ? lines[lyricIdx]?.text : ''
   const prevLine = lyricIdx > 0 ? lines[lyricIdx - 1]?.text : ''
   const nextLine = lyricIdx >= 0 ? lines[lyricIdx + 1]?.text : ''
@@ -511,12 +628,25 @@ export default function MusicPlayer() {
           className="fixed right-0 top-1/2 z-50 -translate-y-1/2"
         >
           <div className="mp-in flex max-h-[calc(100dvh-1.5rem)] w-[min(92vw,420px)] flex-col overflow-hidden rounded-l-[1.75rem] border border-r-0 border-black/[0.07] bg-white/95 shadow-[0_28px_80px_-24px_rgba(9,9,11,0.45)] backdrop-blur-xl dark:border-white/10 dark:bg-[#0d0d11]/95 dark:shadow-black/70">
-            {/* 顶部：标签 + 歌单 + 收起（固定在面板顶端，不随内容滚动） */}
+            {/* 顶部：标签 + 歌词 + 歌单 + 收起（固定在面板顶端，不随内容滚动） */}
             <div className="flex shrink-0 items-center justify-between px-5 pb-1 pt-4">
               <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-400 dark:text-zinc-500">
-                Now Playing
+                {view === 'lyrics' ? 'Lyrics' : 'Now Playing'}
               </span>
               <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setView(view === 'lyrics' ? 'play' : 'lyrics')}
+                  aria-label={view === 'lyrics' ? '返回播放界面' : '查看歌词'}
+                  aria-pressed={view === 'lyrics'}
+                  className={`grid h-8 w-8 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10 ${
+                    view === 'lyrics'
+                      ? 'text-indigo-500 dark:text-indigo-400'
+                      : 'text-zinc-500 hover:text-ink dark:text-zinc-400 dark:hover:text-white'
+                  }`}
+                >
+                  <IconLyric className="h-[17px] w-[17px]" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setView(view === 'list' ? 'play' : 'list')}
@@ -562,7 +692,10 @@ export default function MusicPlayer() {
 
                   {/* 曲名 / 歌手 */}
                   <div className="mt-4 text-center">
-                    <p className="line-clamp-2 px-1 text-[15px] font-semibold leading-snug tracking-tight">
+                    <p
+                      data-testid="mp-title"
+                      className="line-clamp-2 px-1 text-[15px] font-semibold leading-snug tracking-tight"
+                    >
                       {track?.name || (status === 'error' ? '加载失败' : '正在读取歌单…')}
                     </p>
                     <p className="mt-1 truncate text-[12px] text-zinc-500 dark:text-zinc-400">
@@ -570,8 +703,21 @@ export default function MusicPlayer() {
                     </p>
                   </div>
 
-                  {/* 歌词：上一行 / 当前行 / 下一行 */}
-                  <div className="mt-3 h-[58px] space-y-1 text-center">
+                  {/* 歌词：上一行 / 当前行 / 下一行，点一下看完整歌词 */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setView('lyrics')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setView('lyrics')
+                      }
+                    }}
+                    aria-label="查看完整歌词"
+                    title="查看完整歌词"
+                    className="mt-3 h-[58px] cursor-pointer space-y-1 rounded-xl text-center transition hover:bg-black/[0.035] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 dark:hover:bg-white/[0.05]"
+                  >
                     <p className="truncate text-[11.5px] text-zinc-400/80 dark:text-zinc-500">{prevLine || ' '}</p>
                     <p className="truncate text-[12.5px] font-medium text-ink dark:text-zinc-100">
                       {curLine || (playing ? '· · ·' : ' ')}
@@ -600,7 +746,27 @@ export default function MusicPlayer() {
                   </div>
 
                   {/* 控制 */}
-                  <div className="mt-3 flex items-center justify-center gap-6">
+                  <div className="mt-3 flex items-center justify-center gap-5">
+                    <button
+                      type="button"
+                      onClick={toggleShuffle}
+                      aria-label={shuffle ? '关闭随机播放' : '开启随机播放'}
+                      aria-pressed={shuffle}
+                      title={shuffle ? '随机播放：开' : '随机播放：关'}
+                      className={`relative grid h-10 w-10 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10 ${
+                        shuffle
+                          ? 'text-indigo-500 dark:text-indigo-400'
+                          : 'text-zinc-400 hover:text-ink dark:text-zinc-500 dark:hover:text-white'
+                      }`}
+                    >
+                      <IconShuffle className="h-[18px] w-[18px]" />
+                      {shuffle && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-[5px] left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-current"
+                        />
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={prev}
@@ -659,6 +825,79 @@ export default function MusicPlayer() {
                       {Math.round((muted ? 0 : volume) * 100)}
                     </span>
                   </div>
+                </div>
+              ) : view === 'lyrics' ? (
+                /* 完整歌词：当前句高亮并自动滚到中间，点任意一句从那句开始播 */
+                <div className="border-t border-black/[0.06] px-5 pb-4 pt-3 dark:border-white/10">
+                  <div className="text-center">
+                    <p className="truncate text-[13px] font-semibold tracking-tight text-ink dark:text-white">
+                      {track?.name || '—'}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-400 dark:text-zinc-500">
+                      {track?.artist || 'Coco 的歌单'}
+                    </p>
+                  </div>
+
+                  <div className="relative mt-2">
+                    <div
+                      ref={lyricBoxRef}
+                      data-testid="mp-lyrics-box"
+                      onWheel={() => {
+                        manualScrollAt.current = Date.now()
+                      }}
+                      onTouchMove={() => {
+                        manualScrollAt.current = Date.now()
+                      }}
+                      className="thin-scroll relative h-[min(46dvh,360px)] overflow-y-auto"
+                    >
+                      {!lyricLoaded ? (
+                        <p className="flex h-full items-center justify-center text-[12.5px] text-zinc-400 dark:text-zinc-500">
+                          正在加载歌词…
+                        </p>
+                      ) : lines.length === 0 ? (
+                        <p className="flex h-full items-center justify-center text-[12.5px] text-zinc-400 dark:text-zinc-500">
+                          这首歌暂时没有歌词
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-0.5 py-[40%]">
+                          {lines.map((line, i) => (
+                            <button
+                              key={`${i}-${line.time}`}
+                              ref={i === lyricIdx ? activeLineRef : undefined}
+                              type="button"
+                              onClick={() => seekToLine(line, i)}
+                              aria-current={i === lyricIdx ? 'true' : undefined}
+                              title={`${formatTime(line.time)} · 从这里播放`}
+                              className={`w-full rounded-lg px-2 py-1.5 text-center text-[13px] leading-relaxed transition-colors duration-300 ${
+                                i === lyricIdx
+                                  ? 'font-semibold text-ink dark:text-white'
+                                  : 'text-zinc-400 hover:bg-black/[0.035] hover:text-zinc-600 dark:text-zinc-500 dark:hover:bg-white/[0.05] dark:hover:text-zinc-300'
+                              }`}
+                            >
+                              {line.text}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {/* 上下淡出遮罩：滚动到边缘的歌词别硬生生截断 */}
+                    {lyricLoaded && lines.length > 0 && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 top-0 h-6 bg-gradient-to-b from-white to-transparent dark:from-[#0d0d11]"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent dark:from-[#0d0d11]"
+                        />
+                      </>
+                    )}
+                  </div>
+
+                  <p className="mt-2 text-center text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                    点歌词从那一句开始播
+                  </p>
                 </div>
               ) : (
                 /* 播放列表 */

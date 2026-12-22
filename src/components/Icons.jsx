@@ -257,6 +257,27 @@ export function IconList({ className = 'h-4 w-4' }) {
   )
 }
 
+export function IconShuffle({ className = 'h-4 w-4' }) {
+  return (
+    <svg {...stroke} className={className}>
+      <path d="M3.5 7h3.2c1.4 0 2.6.7 3.4 1.9l3.8 6.2c.8 1.2 2 1.9 3.4 1.9h3" />
+      <path d="M3.5 17h3.2c1.4 0 2.6-.7 3.4-1.9l3.8-6.2c.8-1.2 2-1.9 3.4-1.9h3" />
+      <path d="m18 4.7 2.3 2.3L18 9.3M18 14.7l2.3 2.3L18 19.3" />
+    </svg>
+  )
+}
+
+export function IconLyric({ className = 'h-4 w-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <rect x="3.2" y="3.2" width="17.6" height="17.6" rx="5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+      <text x="12" y="16.3" textAnchor="middle" fontSize="11" fontWeight="600" fill="currentColor">
+        词
+      </text>
+    </svg>
+  )
+}
+
 export function IconVolume({ className = 'h-4 w-4' }) {
   return (
     <svg {...stroke} className={className}>
